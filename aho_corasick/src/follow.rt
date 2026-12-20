@@ -1,0 +1,41 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What comes next if several patterns end at the same place.
+
+ghost { from native.List use get_elem? as at };
+
+/// For each pattern the next one, plus 1, or 0 if there is none. `homes` has the state of each pattern.
+pub(crate) fn followers(homes: &[u32], fail: &[u32], out: &[u32]) -> Vec<u32>
+    requires { (length homes.now < 2 ^ 31) × (length fail.now ≡ length out.now) }
+    requires homes { (p h : ℕ) → at homes.now p ≡ Some h → h < length out.now }
+    requires fail {
+        (p h f : ℕ) → at homes.now p ≡ Some h → h ≢ 1 → at fail.now h ≡ Some f → f < length out.now
+    }
+    ensures {
+        (length result ≡ length homes.now)
+        × ((p h o : ℕ) → at homes.now p ≡ Some h → at result p ≡ Some o
+          → specs.automaton.Follower homes.now fail.now out.now p h o)
+    }
+{
+    let mut after = Vec::new();
+    after.resize_with_copies(homes.len(), 0);
+    // The first pattern among those that have been done, plus 1, for each state.
+    let mut same: Vec<u32> = Vec::new();
+    same.resize_with_copies(out.len(), 0);
+    let mut left = homes.len();
+    'follow: while left > 0 {
+        let home = homes[left - 1] as usize;
+        let next = same[home];
+        after[left - 1] = if next != 0 {
+            next
+        } else if home == 1 {
+            0
+        } else {
+            out[fail[home] as usize]
+        };
+        same[home] = left as u32;
+        left -= 1;
+    }
+    after
+}

@@ -1,0 +1,838 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `search.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Searching {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Fronting use
+    Follows, Lands, begins_named, begins_quiet, begins_won, calm, follows_to_end, in_depth, in_lens, in_out, in_row,
+    lands, lost, now_named, now_won
+from Rattle.aho_corasick.crate.proofs.Rows use seen
+from Rattle.aho_corasick.crate.proofs.Scanning use
+    Goes, at_the_end, begins, first_found, first_goes, flag_dead, flag_first, flag_lens, flag_long, flag_named,
+    flag_quiet, flag_root, flag_state, in_table, skipped, unflagged, unnamed
+from Rattle.aho_corasick.specs use Finds, Input, IsMatch, Match, Searcher, fold, part
+from Rattle.aho_corasick.specs.Automaton use IsStart, Sorts, Stops
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard
+from native.List use get_elem?, length
+from native.Bits use two-pow-lt-two-pow
+from native.Nat use mod-eq_of_lt, one-le-pow
+from std.Bool use Bool, false, false≢true, true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Small things
+
+when_first_wins : (kind : MatchKind) (first_wins : Bool)
+    → ((kind ≡ Standard) × (first_wins ≡ true)) ⊎ ((kind ≡ LeftmostFirst) × (first_wins ≡ false))
+      ⊎ ((kind ≡ LeftmostLongest) × (first_wins ≡ false))
+    → (first_wins ≡ true → kind ≡ Standard) × (first_wins ≡ false → Stops kind)
+when_first_wins kind first_wins (inl (is, on)) = ((λ _. is), λ off. absurd (false≢true (sym off ∙ on)))
+when_first_wins kind first_wins (inr (inl (is, off))) =
+    ((λ on. absurd (false≢true (sym off ∙ on))), λ _. subst Stops (sym is) tt)
+when_first_wins kind first_wins (inr (inr (is, off))) =
+    ((λ on. absurd (false≢true (sym off ∙ on))), λ _. subst Stops (sym is) tt)
+
+some_suc : (n : ℕ) → n ≢ 0 → n ≡ suc (n - 1)
+some_suc n other = omega only (other)
+
+wide : (shift : ℕ) → 0 < 2 ^ shift
+wide shift = one-le-pow shift 2 omega
+
+-- ---- Before the loop
+
+pub search-impl-AhoCorasick-scan-returns-then-first_wins :
+    needs.search-impl-AhoCorasick-scan-returns-then-first_wins-goal
+search-impl-AhoCorasick-scan-returns-then-first_wins known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let n = known.element-out.value in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    subst (λ it. Finds it (part known.args.haystack.now known.args.start known.args.end) (some known.of.result))
+        (sym self.is)
+      (subst
+        (λ it. Finds (record { kind = self.kind; ignores_case = self.ignores_case; patterns = self.patterns.1 })
+          (part known.args.haystack.now known.args.start known.args.end) (some it))
+        (sym known.of.ensures.value)
+        (first_found self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 (n - 1) known.requires.0
+          (seen 1 known.deref-out.ensures.value known.element-out.is ∙ ap some (some_suc n known.if-empty-ne0.is))
+          (kinds.0 known.if-first_wins.is)))
+
+-- What the search knows, for equal values.
+mod _ {kind : MatchKind} {ignores_case : Bool} {patterns : List (List ℕ)} {classes haystack : List ℕ} {start end : ℕ}
+    {words : List (List ℕ)} {stride : ℕ} where
+  -- The first argument only tells `patterns` and `classes`.
+  moves_found : {found other : Option Match} {row at to : ℕ} → Sorts (fold ignores_case) classes patterns
+      → found ≡ other
+      → at ≡ to → Goes kind ignores_case patterns classes haystack start end words stride found row at
+      → Goes kind ignores_case patterns classes haystack start end words stride other row to
+  moves_found {other} {row} {at} _ same place goes =
+      subst (λ it. Goes kind ignores_case patterns classes haystack start end words stride other row it) place
+        (subst (λ it. Goes kind ignores_case patterns classes haystack start end words stride it row at) same goes)
+
+  goes_on : {found other : Option Match} {row place at to : ℕ} → Sorts (fold ignores_case) classes patterns
+      → found ≡ other → row ≡ place → at ≡ to
+      → Goes kind ignores_case patterns classes haystack start end words stride found row at
+      → Goes kind ignores_case patterns classes haystack start end words stride other place to
+  goes_on {other} {to} sorts same row_is place goes =
+      subst (λ it. Goes kind ignores_case patterns classes haystack start end words stride other it to) row_is
+        (moves_found sorts same place goes)
+
+one_row : (shift : ℕ) → 2 ^ shift ≡ 1 * 2 ^ shift
+one_row shift = omega
+
+skip_says : {it : Bool × List (List ℕ)} {ignores_case : Bool} {patterns : List (List ℕ)} {haystack : List ℕ}
+    {from to end : ℕ} → it ≡ (ignores_case, patterns)
+    → ((place : ℕ) → from ≤ place → place < to → IsStart (fold it.0) it.1 haystack end place → ⊥)
+    → (place : ℕ) → from ≤ place → place < to → IsStart (fold ignores_case) patterns haystack end place → ⊥
+skip_says {haystack} {from} {to} {end} same says =
+    subst
+      (λ it. (place : ℕ) → from ≤ place → place < to → IsStart (fold it.0) it.1 haystack end place → ⊥) same says
+
+-- The row of state 1.
+pub root_is : (shift root row space : ℕ) → shift < 32 → root ≡ 1 * 2 ^ shift % 2 ^ 32 → row ≡ root
+    → (root ≡ 2 ^ shift) × (row ≡ 1 * 2 ^ shift)
+root_is shift root row space small is same =
+    let low : 2 ^ shift < 2 ^ 32 =
+        two-pow-lt-two-pow shift 32 small in
+    let root_is : root ≡ 1 * 2 ^ shift = is ∙ mod-eq_of_lt {m = 2 ^ 32} (omega only (low)) in
+    (omega only (root_is), same ∙ root_is)
+
+pub search-impl-AhoCorasick-scan-scan-init : needs.search-impl-AhoCorasick-scan-scan-init-goal
+search-impl-AhoCorasick-scan-scan-init known =
+    let self = known.fields_of-self in
+    let n = known.element-out.value in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    let (_, row_is) = root_is self.shift known.root.result known.row.result 0 known.invariant_of-self.ready.0
+            known.root.is known.row.is in
+    ((λ standard.
+      elim known.if-empty-ne0.branch [
+        | inl way ↦ absurd (false≢true (sym way.if-first_wins.is ∙ standard))
+        | inr way ↦ way.found-is
+      ]),
+      λ words ready.
+        subst
+          (λ it. Goes self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end words (2 ^ self.shift) known.if-empty-ne0.found it known.after-match-starts.at)
+          (sym row_is)
+          (elim known.if-empty-ne0.branch [
+            | inl way ↦
+                let at_is : known.after-match-starts.at ≡ known.args.start =
+                    elim known.after-match-starts.branch [
+                      | inl took ↦
+                          took.at-is
+                            ∙ elim took.if-empty-eq0.branch [
+                              | inl empty ↦ absurd (way.if-empty-ne0.is empty.if-empty-eq0.is)
+                              | inr other ↦ other.at-is
+                            ]
+                      | inr left ↦ left.at-is
+                    ] in
+                let found_is :
+                    known.if-empty-ne0.found
+                    ≡ some (record { pattern = n - 1; start = known.args.start; end = known.args.start }) =
+                    way.found-is ∙ ap some way.of.ensures.value in
+                moves_found ready.sorts (sym found_is) (sym at_is)
+                  (first_goes self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                      known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 (n - 1) known.requires.0
+                    (seen 1 known.deref-out.ensures.value known.element-out.is
+                        ∙ ap some (some_suc n way.if-empty-ne0.is))
+                    (kinds.1 way.if-first_wins.is))
+            | inr way ↦
+                let quiet : get_elem? self.out 1 ≡ some 0 =
+                    seen 1 known.deref-out.ensures.value known.element-out.is ∙ ap some way.if-empty-ne0.is in
+                let enters = begins self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                    known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.requires.0 in
+                let calm = unnamed self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                    known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 none known.args.start 1 enters
+          (λ is. absurd (omega only (is))) quiet in
+                elim known.after-match-starts.branch [
+                  | inl took ↦
+                      elim took.if-empty-eq0.branch [
+                        | inl empty ↦
+                            moves_found ready.sorts (sym way.found-is) (sym (took.at-is ∙ empty.at-is))
+                              (subst
+                                (λ it. Goes self.kind self.ignores_case self.patterns.1 self.classes
+                                  known.args.haystack.now known.args.start known.args.end words (2 ^ self.shift) none it
+                                  empty.skip-at.result)
+                                (one_row self.shift)
+                                (skipped self.kind self.ignores_case self.patterns.1 self.classes
+                                    known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 none known.args.start enters
+          quiet empty.skip-at.result
+                                  empty.skip-at.ensures.value.0 empty.skip-at.ensures.value.1
+                                  (skip_says (known.invariant_of-self.same took.in-Some.field-0 took.in-Some.is)
+                                    empty.skip-at.ensures.skips)))
+                        | inr other ↦ moves_found ready.sorts (sym way.found-is) (sym (took.at-is ∙ other.at-is)) calm
+                      ]
+                  | inr left ↦ moves_found ready.sorts (sym way.found-is) (sym left.at-is) calm
+                ]
+          ]))
+
+-- ---- In the loop
+
+pub search-impl-AhoCorasick-scan-in_bounds-table : needs.search-impl-AhoCorasick-scan-in_bounds-table-goal
+search-impl-AhoCorasick-scan-in_bounds-table known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    omega only
+      (in_table self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.scan.found known.scan.row known.scan.at known.element-haystack.value known.element-classes.value goes
+          known.scan-test.is known.element-haystack.is known.element-classes.is,
+        ap length known.deref-table.ensures.value)
+
+pub search-impl-AhoCorasick-scan-overflow_add-row : needs.search-impl-AhoCorasick-scan-overflow_add-row-goal
+search-impl-AhoCorasick-scan-overflow_add-row known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    omega only
+      (in_table self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.scan.found known.scan.row known.scan.at known.element-haystack.value known.element-classes.value goes
+          known.scan-test.is known.element-haystack.is known.element-classes.is,
+        ready.table_long, ready.room, known.target-width, known.wide_words.address_space)
+
+pub search-impl-AhoCorasick-scan-returns-then-entry-eq0 : needs.search-impl-AhoCorasick-scan-returns-then-entry-eq0-goal
+search-impl-AhoCorasick-scan-returns-then-entry-eq0 known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    subst (λ it. Finds it (part known.args.haystack.now known.args.start known.args.end) known.scan.found) (sym self.is)
+      (flag_dead self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+        known.scan.found known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          known.if-entry-ge2147483648.is known.entry.result known.entry.is known.if-entry-eq0.is)
+
+pub search-impl-AhoCorasick-scan-in_bounds-out-2 : needs.search-impl-AhoCorasick-scan-in_bounds-out-2-goal
+search-impl-AhoCorasick-scan-in_bounds-out-2 known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    omega only
+      (flag_state self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.scan.found known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          known.if-entry-ge2147483648.is known.entry.result known.entry.is,
+        ap length known.deref-out.ensures.value)
+
+pub search-impl-AhoCorasick-scan-in_bounds-lens : needs.search-impl-AhoCorasick-scan-in_bounds-lens-goal
+search-impl-AhoCorasick-scan-in_bounds-lens known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    omega only
+      (flag_lens self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.scan.found known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          known.if-entry-ge2147483648.is known.entry.result known.entry.is known.element-out-2.value
+      (seen (known.entry.result / 2 ^ self.shift) known.deref-out.ensures.value known.element-out-2.is)
+          known.if-named-ne0.is,
+        ap length known.deref-lens.ensures.value)
+
+pub search-impl-AhoCorasick-scan-overflow_sub-found-then-named-ne0-2 :
+    needs.search-impl-AhoCorasick-scan-overflow_sub-found-then-named-ne0-2-goal
+search-impl-AhoCorasick-scan-overflow_sub-found-then-named-ne0-2 known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    omega only
+      (flag_long self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.scan.found known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          known.if-entry-ge2147483648.is known.entry.result known.entry.is known.element-out-2.value
+      (seen (known.entry.result / 2 ^ self.shift) known.deref-out.ensures.value known.element-out-2.is)
+          known.if-named-ne0.is known.element-lens.value
+          (seen (known.element-out-2.value - 1) known.deref-lens.ensures.value known.element-lens.is),
+        known.at.is)
+
+pub search-impl-AhoCorasick-scan-returns-then-first_wins-2 :
+    needs.search-impl-AhoCorasick-scan-returns-then-first_wins-2-goal
+search-impl-AhoCorasick-scan-returns-then-first_wins-2 known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    subst (λ it. Finds it (part known.args.haystack.now known.args.start known.args.end)
+        (some known.of-then-named-ne0.result)) (sym self.is)
+      (subst
+        (λ it. Finds (record { kind = self.kind; ignores_case = self.ignores_case; patterns = self.patterns.1 })
+          (part known.args.haystack.now known.args.start known.args.end) (some it))
+        (sym
+          (known.of-then-named-ne0.ensures.value
+            ∙ ap
+              (λ it. record {
+                pattern = known.element-out-2.value - 1; start = it - known.element-lens.value; end = it
+              })
+              known.at.is))
+        (flag_first self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.scan.found known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          known.if-entry-ge2147483648.is known.entry.result known.entry.is known.element-out-2.value
+      (seen (known.entry.result / 2 ^ self.shift) known.deref-out.ensures.value known.element-out-2.is)
+          known.if-named-ne0.is known.element-lens.value
+          (seen (known.element-out-2.value - 1) known.deref-lens.ensures.value known.element-lens.is)
+          (kinds.0 known.if-first_wins-then-named-ne0.is)))
+
+pub search-impl-AhoCorasick-scan-scan-preserved : needs.search-impl-AhoCorasick-scan-scan-preserved-goal
+search-impl-AhoCorasick-scan-scan-preserved known =
+    let self = known.fields_of-self in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    (λ standard.
+      elim known.if-entry-ge2147483648.branch [
+        | inl way ↦
+            elim way.if-named-ne0.branch [
+              | inl named ↦ absurd (false≢true (sym named.if-first_wins-then-named-ne0.is ∙ standard))
+              | inr quiet ↦ way.found-is ∙ quiet.found-is ∙ known.scan.invariant.0 standard
+            ]
+        | inr way ↦ way.found-is ∙ known.scan.invariant.0 standard
+      ],
+      λ words ready.
+        let goes = known.scan.invariant.1 words ready in
+        elim known.if-entry-ge2147483648.branch [
+          | inl way ↦
+              elim way.if-named-ne0.branch [
+                | inl named ↦
+                    let found_is :
+                        some
+                          (record {
+                            pattern = way.element-out-2.value - 1;
+                            start = known.scan.at + 1 - named.element-lens.value;
+                            end = known.scan.at + 1
+                          })
+                        ≡ known.if-entry-ge2147483648.found =
+                        sym
+                          (way.found-is ∙ named.found-is
+                            ∙ ap some
+                              (named.of-then-named-ne0.ensures.value
+                                ∙ ap
+                                  (λ it. record {
+                                    pattern = way.element-out-2.value - 1; start = it - named.element-lens.value; end =
+                                        it
+                                  })
+                                  known.at.is)) in
+                    goes_on ready.sorts found_is (sym way.entry-is)
+                      (sym (way.at-is ∙ named.at-is ∙ known.at.is))
+                      (flag_named self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                          known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.scan.found
+          known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          way.if-entry-ge2147483648.is way.entry.result way.entry.is way.element-out-2.value
+      (seen (way.entry.result / 2 ^ self.shift) known.deref-out.ensures.value way.element-out-2.is)
+          named.if-named-ne0.is named.element-lens.value
+                        (seen (way.element-out-2.value - 1) known.deref-lens.ensures.value named.element-lens.is)
+                        (kinds.1 named.if-first_wins-then-named-ne0.is))
+                | inr quiet ↦
+                    let found_is = sym (way.found-is ∙ quiet.found-is) in
+                    let calm =
+                        flag_quiet self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                            known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.scan.found
+          known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          way.if-entry-ge2147483648.is way.entry.result way.entry.is way.element-out-2.value
+      (seen (way.entry.result / 2 ^ self.shift) known.deref-out.ensures.value way.element-out-2.is)
+          quiet.if-named-ne0.is way.if-entry-eq0.is in
+                    elim quiet.if-entry-root.branch [
+                      | inl root ↦
+                          elim root.after-match-starts-then-entry-root.branch [
+                            | inl skips ↦
+                                let place = skips.skip-at-in-Some in
+                                let root_row = root_is self.shift known.root.result known.row.result 0
+                                        known.invariant_of-self.ready.0 known.root.is known.row.is in
+                                goes_on ready.sorts found_is (sym way.entry-is)
+                                  (sym (way.at-is ∙ quiet.at-is ∙ root.at-is ∙ skips.at-is))
+                                  (flag_root self.kind self.ignores_case self.patterns.1 self.classes
+                                      known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.scan.found
+          known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          way.if-entry-ge2147483648.is way.entry.result way.entry.is way.element-out-2.value
+      (seen (way.entry.result / 2 ^ self.shift) known.deref-out.ensures.value way.element-out-2.is)
+          quiet.if-named-ne0.is (root.if-entry-root.is ∙ root_row.0)
+                                    place.result (omega only (place.ensures.value.0, known.at.is)) place.ensures.value.1
+                                    (λ other after before.
+                                      skip_says
+                                        (known.invariant_of-self.same skips.in-Some-starts.field-0
+                                          skips.in-Some-starts.is)
+                                        place.ensures.skips other (omega only (after, known.at.is)) before))
+                            | inr no_skips ↦
+                                goes_on ready.sorts found_is (sym way.entry-is)
+                                  (sym (way.at-is ∙ quiet.at-is ∙ root.at-is ∙ no_skips.at-is ∙ known.at.is)) calm
+                          ]
+                      | inr elsewhere ↦
+                          goes_on ready.sorts found_is (sym way.entry-is)
+                            (sym (way.at-is ∙ quiet.at-is ∙ elsewhere.at-is ∙ known.at.is)) calm
+                    ]
+              ]
+          | inr way ↦
+              goes_on ready.sorts (sym way.found-is) (sym way.entry-is) (sym (way.at-is ∙ known.at.is))
+                (unflagged self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                    known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.scan.found
+          known.scan.row known.scan.at known.element-haystack.value
+      known.element-classes.value known.element-table.value goes known.scan-test.is known.element-haystack.is
+      known.element-classes.is
+      (seen (known.scan.row + known.element-classes.value) known.deref-table.ensures.value known.element-table.is)
+          way.if-entry-ge2147483648.is)
+        ])
+
+pub search-impl-AhoCorasick-scan-returns : needs.search-impl-AhoCorasick-scan-returns-goal
+search-impl-AhoCorasick-scan-returns known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.scan.invariant.1 words ready in
+    subst (λ it. Finds it (part known.args.haystack.now known.args.start known.args.end) known.scan.found) (sym self.is)
+      (at_the_end self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.scan.found
+          known.scan.row
+        known.scan.at goes known.scan-test.is)
+
+-- ---- The anchored search
+
+pub search-impl-AhoCorasick-front-returns-then-first_wins :
+    needs.search-impl-AhoCorasick-front-returns-then-first_wins-goal
+search-impl-AhoCorasick-front-returns-then-first_wins known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let n = known.element-out.value in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    subst (λ it. Finds it (record {
+      haystack = known.args.haystack.now; start = known.args.start; end = known.args.end; is_anchored = true
+    }) (some known.of.result)) (sym self.is)
+      (subst (λ it. Finds (record { kind = self.kind; ignores_case = self.ignores_case; patterns = self.patterns.1 })
+          (record {
+      haystack = known.args.haystack.now; start = known.args.start; end = known.args.end; is_anchored = true
+    }) (some it)) (sym known.of.ensures.value)
+        (begins_won self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 n known.if-empty-ne0.is
+          known.requires.0
+          (seen 1 known.deref-out.ensures.value known.element-out.is) (kinds.0 known.if-first_wins.is)))
+
+pub search-impl-AhoCorasick-front-front-init : needs.search-impl-AhoCorasick-front-front-init-goal
+search-impl-AhoCorasick-front-front-init known =
+    let self = known.fields_of-self in
+    let n = known.element-out.value in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    let (_, row_is) = root_is self.shift known.root.result known.row.result 0 known.invariant_of-self.ready.0
+            known.root.is known.row.is in
+    λ words ready.
+      subst
+        (λ it. Follows self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+          known.args.end words (2 ^ self.shift) known.if-empty-ne0.found it known.args.start)
+        (sym row_is)
+        (elim known.if-empty-ne0.branch [
+          | inl way ↦
+              subst
+                (λ it. Follows self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                  known.args.start known.args.end words (2 ^ self.shift) it (1 * 2 ^ self.shift) known.args.start)
+                (sym (way.found-is ∙ ap some way.of.ensures.value))
+                (begins_named self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                    known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 n way.if-empty-ne0.is
+          known.requires.0
+                  (seen 1 known.deref-out.ensures.value known.element-out.is) (kinds.1 way.if-first_wins.is))
+          | inr way ↦
+              subst
+                (λ it. Follows self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                  known.args.start known.args.end words (2 ^ self.shift) it (1 * 2 ^ self.shift) known.args.start)
+                (sym way.found-is)
+                (begins_quiet self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                    known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.requires.0
+                  (seen 1 known.deref-out.ensures.value known.element-out.is ∙ ap some way.if-empty-ne0.is))
+        ])
+
+pub search-impl-AhoCorasick-front-in_bounds-table : needs.search-impl-AhoCorasick-front-in_bounds-table-goal
+search-impl-AhoCorasick-front-in_bounds-table known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    omega only
+      (in_row self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value goes
+          known.front-test.is known.element-haystack.is known.element-classes.is,
+        ap length known.deref-table.ensures.value)
+
+pub search-impl-AhoCorasick-front-overflow_add-row : needs.search-impl-AhoCorasick-front-overflow_add-row-goal
+search-impl-AhoCorasick-front-overflow_add-row known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    omega only
+      (in_row self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+          known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value goes
+          known.front-test.is known.element-haystack.is known.element-classes.is,
+        ready.table_long, ready.room, known.target-width, known.wide_words.address_space)
+
+pub search-impl-AhoCorasick-front-in_bounds-depth : needs.search-impl-AhoCorasick-front-in_bounds-depth-goal
+search-impl-AhoCorasick-front-in_bounds-depth known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    let here =
+        subst
+          (λ it. Lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end {table = self.table} {out = self.out} {depth = self.depth} {lens = self.lens} ready
+            (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found it
+            known.if-entry-ge2147483648.entry)
+          (sym known.at.is)
+          (lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+            known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value
+            known.element-table.value known.if-entry-ge2147483648.entry goes known.front-test.is
+                known.element-haystack.is
+            known.element-classes.is
+            (seen (known.front.row + known.element-classes.value) known.deref-table.ensures.value
+                known.element-table.is)
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦ inl (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is)
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is)
+            ])) in
+    omega only
+      (in_depth self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is,
+        ap length known.deref-depth.ensures.value)
+
+pub search-impl-AhoCorasick-front-returns-then-depth-read :
+    needs.search-impl-AhoCorasick-front-returns-then-depth-read-goal
+search-impl-AhoCorasick-front-returns-then-depth-read known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    let here =
+        subst
+          (λ it. Lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end {table = self.table} {out = self.out} {depth = self.depth} {lens = self.lens} ready
+            (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found it
+            known.if-entry-ge2147483648.entry)
+          (sym known.at.is)
+          (lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+            known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value
+            known.element-table.value known.if-entry-ge2147483648.entry goes known.front-test.is
+                known.element-haystack.is
+            known.element-classes.is
+            (seen (known.front.row + known.element-classes.value) known.deref-table.ensures.value
+                known.element-table.is)
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦ inl (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is)
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is)
+            ])) in
+    subst (λ it. Finds it (record {
+      haystack = known.args.haystack.now; start = known.args.start; end = known.args.end; is_anchored = true
+    }) known.front.found) (sym self.is)
+      (lost self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is
+        (elim known.after-if-state-eq0-2.branch [
+          | inl way ↦ inl way.if-state-eq0.is
+          | inr way ↦
+              inr
+                (way.element-depth.value,
+                  seen known.state.result known.deref-depth.ensures.value way.element-depth.is, way.if-depth-read.is)
+        ]))
+
+pub search-impl-AhoCorasick-front-in_bounds-out-2 : needs.search-impl-AhoCorasick-front-in_bounds-out-2-goal
+search-impl-AhoCorasick-front-in_bounds-out-2 known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    let here =
+        subst
+          (λ it. Lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end {table = self.table} {out = self.out} {depth = self.depth} {lens = self.lens} ready
+            (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found it
+            known.if-entry-ge2147483648.entry)
+          (sym known.at.is)
+          (lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+            known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value
+            known.element-table.value known.if-entry-ge2147483648.entry goes known.front-test.is
+                known.element-haystack.is
+            known.element-classes.is
+            (seen (known.front.row + known.element-classes.value) known.deref-table.ensures.value
+                known.element-table.is)
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦ inl (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is)
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is)
+            ])) in
+    omega only
+      (in_out self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is,
+        ap length known.deref-out.ensures.value)
+
+pub search-impl-AhoCorasick-front-in_bounds-lens : needs.search-impl-AhoCorasick-front-in_bounds-lens-goal
+search-impl-AhoCorasick-front-in_bounds-lens known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    let here =
+        subst
+          (λ it. Lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end {table = self.table} {out = self.out} {depth = self.depth} {lens = self.lens} ready
+            (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found it
+            known.if-entry-ge2147483648.entry)
+          (sym known.at.is)
+          (lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+            known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value
+            known.element-table.value known.if-entry-ge2147483648.entry goes known.front-test.is
+                known.element-haystack.is
+            known.element-classes.is
+            (seen (known.front.row + known.element-classes.value) known.deref-table.ensures.value
+                known.element-table.is)
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦ inl (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is)
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is)
+            ])) in
+    omega only
+      (in_lens self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is
+          known.if-state-eq0.is
+          (seen known.state.result known.deref-depth.ensures.value known.element-depth.is
+              ∙ ap some known.if-depth-read.is)
+      (omega only (goes.order.0, known.at.is)) known.element-out-2.value
+      (seen known.state.result known.deref-out.ensures.value known.element-out-2.is) known.if-named-ne0.is,
+        ap length known.deref-lens.ensures.value)
+
+pub search-impl-AhoCorasick-front-returns-then-first_wins-2 :
+    needs.search-impl-AhoCorasick-front-returns-then-first_wins-2-goal
+search-impl-AhoCorasick-front-returns-then-first_wins-2 known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    let here =
+        subst
+          (λ it. Lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end {table = self.table} {out = self.out} {depth = self.depth} {lens = self.lens} ready
+            (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found it
+            known.if-entry-ge2147483648.entry)
+          (sym known.at.is)
+          (lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+            known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value
+            known.element-table.value known.if-entry-ge2147483648.entry goes known.front-test.is
+                known.element-haystack.is
+            known.element-classes.is
+            (seen (known.front.row + known.element-classes.value) known.deref-table.ensures.value
+                known.element-table.is)
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦ inl (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is)
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is)
+            ])) in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    subst (λ it. Finds it (record {
+      haystack = known.args.haystack.now; start = known.args.start; end = known.args.end; is_anchored = true
+    }) (some known.of-then-lens-read.result)) (sym self.is)
+      (subst (λ it. Finds (record { kind = self.kind; ignores_case = self.ignores_case; patterns = self.patterns.1 })
+          (record {
+      haystack = known.args.haystack.now; start = known.args.start; end = known.args.end; is_anchored = true
+    }) (some it)) (sym known.of-then-lens-read.ensures.value)
+        (now_won self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is
+          known.if-state-eq0.is
+          (seen known.state.result known.deref-depth.ensures.value known.element-depth.is
+              ∙ ap some known.if-depth-read.is)
+      (omega only (goes.order.0, known.at.is)) known.element-out-2.value
+      (seen known.state.result known.deref-out.ensures.value known.element-out-2.is) known.if-named-ne0.is
+          (seen (known.element-out-2.value - 1) known.deref-lens.ensures.value known.element-lens.is
+            ∙ ap some known.if-lens-read.is)
+          (kinds.0 known.if-first_wins-then-lens-read.is)))
+
+pub search-impl-AhoCorasick-front-front-preserved : needs.search-impl-AhoCorasick-front-front-preserved-goal
+search-impl-AhoCorasick-front-front-preserved known =
+    let self = known.fields_of-self in
+    let kinds =
+        when_first_wins self.kind known.match-kind.first_wins
+            (elim known.match-kind.branch [
+              | inl way ↦ inl (way.in-Standard.is, way.first_wins-is)
+              | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.first_wins-is))
+              | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.first_wins-is))
+            ]) in
+    λ words ready.
+    let goes = known.front.invariant words ready in
+    let here =
+        subst
+          (λ it. Lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+            known.args.end {table = self.table} {out = self.out} {depth = self.depth} {lens = self.lens} ready
+            (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found it
+            known.if-entry-ge2147483648.entry)
+          (sym known.at.is)
+          (lands self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1
+            known.front.found known.front.row known.front.at known.element-haystack.value known.element-classes.value
+            known.element-table.value known.if-entry-ge2147483648.entry goes known.front-test.is
+                known.element-haystack.is
+            known.element-classes.is
+            (seen (known.front.row + known.element-classes.value) known.deref-table.ensures.value
+                known.element-table.is)
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦ inl (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is)
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is)
+            ])) in
+    elim known.after-if-named-ne0.branch [
+      | inl way ↦
+          subst
+            (λ it. Follows self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                known.args.start
+            known.args.end words (2 ^ self.shift) it known.if-entry-ge2147483648.entry known.at.result)
+            (sym (way.found-is ∙ ap some way.of-then-lens-read.ensures.value))
+            (now_named self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is
+          known.if-state-eq0.is
+              (seen known.state.result known.deref-depth.ensures.value known.element-depth.is
+                  ∙ ap some known.if-depth-read.is)
+      (omega only (goes.order.0, known.at.is)) known.element-out-2.value
+      (seen known.state.result known.deref-out.ensures.value known.element-out-2.is) way.if-named-ne0.is
+              (seen (known.element-out-2.value - 1) known.deref-lens.ensures.value way.element-lens.is
+                ∙ ap some way.if-lens-read.is)
+              (kinds.1 way.if-first_wins-then-lens-read.is))
+      | inr way ↦
+          subst
+            (λ it. Follows self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now
+                known.args.start
+            known.args.end words (2 ^ self.shift) it known.if-entry-ge2147483648.entry known.at.result)
+            (sym way.found-is)
+            (calm self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+          known.at.result
+      known.if-entry-ge2147483648.entry known.state.result known.read.result here known.state.is known.read.is
+          known.if-state-eq0.is
+              (seen known.state.result known.deref-depth.ensures.value known.element-depth.is
+                  ∙ ap some known.if-depth-read.is)
+      (omega only (goes.order.0, known.at.is)) known.element-out-2.value
+      (seen known.state.result known.deref-out.ensures.value known.element-out-2.is)
+              (elim way.not-then-named-ne0.branch [
+                | inl none_there ↦ inl none_there.if-named-ne0.is
+                | inr other ↦
+                    inr
+                      (other.element-lens.value, other.if-named-ne0.is,
+                        seen (known.element-out-2.value - 1) known.deref-lens.ensures.value other.element-lens.is,
+                        other.if-lens-read.is)
+              ]))
+    ]
+
+pub search-impl-AhoCorasick-front-returns : needs.search-impl-AhoCorasick-front-returns-goal
+search-impl-AhoCorasick-front-returns known =
+    let self = known.fields_of-self in
+    let (_, words, ready) = known.invariant_of-self.ready in
+    let goes = known.front.invariant words ready in
+    subst (λ it. Finds it (record {
+      haystack = known.args.haystack.now; start = known.args.start; end = known.args.end; is_anchored = true
+    }) known.front.found) (sym self.is)
+      (follows_to_end self.kind self.ignores_case self.patterns.1 self.classes known.args.haystack.now known.args.start
+      known.args.end ready (wide self.shift) known.ranges.haystack-items known.requires.1 known.front.found
+        known.front.row known.front.at goes known.front-test.is)
+
+-- ---- `is_match`
+
+some_match : (searcher : Searcher) (input : Input) (m : Match) → Finds searcher input (some m)
+    → (true ≡ true) ↔ ((it : Match) × IsMatch searcher input it)
+some_match searcher input m (is_match, _) = ((λ _. (m, is_match)), λ _. refl)
+
+no_match : (searcher : Searcher) (input : Input) → Finds searcher input none
+    → (false ≡ true) ↔ ((it : Match) × IsMatch searcher input it)
+no_match searcher input nothing = ((λ is. absurd (false≢true is)), λ (it, is_match). absurd (nothing it is_match))
+
+pub search-impl-AhoCorasick-is_match-returns : needs.search-impl-AhoCorasick-is_match-returns-goal
+search-impl-AhoCorasick-is_match-returns g known =
+    let searcher = known.args.self.now in
+    (known.into.result, known.into.ensures.value,
+      elim known.match-find_in.branch [
+        | inl way ↦
+            subst (λ it. (it ≡ true) ↔ ((m : Match) × IsMatch searcher known.into.result m)) (sym way.value-is)
+              (some_match searcher known.into.result way.in-Some.field-0
+                (subst (Finds searcher known.into.result) way.in-Some.is known.find_in.ensures.value))
+        | inr way ↦
+            subst (λ it. (it ≡ true) ↔ ((m : Match) × IsMatch searcher known.into.result m)) (sym way.value-is)
+              (no_match searcher known.into.result
+                (subst (Finds searcher known.into.result) way.in-None.is known.find_in.ensures.value))
+      ])

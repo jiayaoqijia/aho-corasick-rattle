@@ -1,0 +1,94 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The tables that tell where a pattern may start. Only the proofs use this.
+mod Starting where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.types use prefilter-Eight, prefilter-One, prefilter-Place, prefilter-Sixteen
+pub from Rattle.core.specs.Numbers.Simd use bools
+from native.Bits use test_bit
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+-- The entries for this byte have this bit, in both halves of the 32 entries from `at` on.
+abbrev pub Says : (low high : List ℕ) (at byte bit : ℕ) → Type 0
+Says low high at byte bit =
+    (half : ℕ) → half < 2
+    → (test_bit (get_or low (at + 16 * half + byte % 16) 0) bit ≡ true)
+      × (test_bit (get_or high (at + 16 * half + byte / 16) 0) bit ≡ true)
+
+-- ---- Places in a text
+
+abbrev pub Has : prefilter-Place → (text : List ℕ) (at bit : ℕ) → Type 0
+Has place text at bit = (byte : ℕ) × (get_elem? text at ≡ some byte) × Says place.low place.high 0 byte bit
+
+abbrev pub HaveAll : prefilter-Eight → (text : List ℕ) (at bit : ℕ) → Type 0
+HaveAll tables text at bit =
+    Has tables.a text at bit × Has tables.b text (at + 1) bit × Has tables.c text (at + 2) bit
+    × Has tables.d text (at + 3) bit
+
+-- These are the tables from `at` on.
+abbrev pub AreCut : (low high : List ℕ) (at : ℕ) → prefilter-Eight → Type 0
+AreCut low high at tables =
+    tables
+    ≡ record {
+      a = record { low = take 32 (drop at low); high = take 32 (drop at high) };
+      b = record { low = take 32 (drop (at + 32) low); high = take 32 (drop (at + 32) high) };
+      c = record { low = take 32 (drop (at + 64) low); high = take 32 (drop (at + 64) high) };
+      d = record { low = take 32 (drop (at + 96) low); high = take 32 (drop (at + 96) high) };
+    }
+
+-- Where a pattern may start.
+abbrev pub MayOne : prefilter-One → (text : List ℕ) (at : ℕ) → Type 0
+MayOne one text at = (get_elem? text at ≡ some one.first) × (get_elem? text (at + 3) ≡ some one.fourth)
+
+abbrev pub MayEight : prefilter-Eight → (text : List ℕ) (at : ℕ) → Type 0
+MayEight tables text at = (bit : ℕ) × HaveAll tables text at bit
+
+abbrev pub MaySixteen : prefilter-Sixteen → (text : List ℕ) (at : ℕ) → Type 0
+MaySixteen tables text at = MayEight tables.first text at ⊎ MayEight tables.second text at
+
+-- ---- What the tables have to say
+
+-- Each entry has the bits that it had, and maybe more.
+abbrev pub Grows : (old new : List ℕ) → Type 0
+Grows old new = (i bit : ℕ) → test_bit (get_or old i 0) bit ≡ true → test_bit (get_or new i 0) bit ≡ true
+
+-- At each of the first 4 places, the entries for all bytes that may be there have this bit.
+abbrev pub Filed : (fold : ℕ → ℕ) (pattern low high : List ℕ) (base bit count : ℕ) → Type 0
+Filed fold pattern low high base bit count =
+    (j byte : ℕ) → j < count → byte < 256 → ((c : ℕ) → get_elem? pattern j ≡ some c → fold byte ≡ fold c)
+    → Says low high (base + 32 * j) byte bit
+
+abbrev pub IsFiled : (fold : ℕ → ℕ) (pattern low high : List ℕ) (is_wide : Bool) → Type 0
+IsFiled fold pattern low high is_wide =
+    (group : ℕ) × (group < 16) × (is_wide ≡ false → group < 8)
+    × Filed fold pattern low high (128 * (group / 8)) (group % 8) 4
+
+abbrev pub AreFiled : (fold : ℕ → ℕ) (patterns : List (List ℕ)) (low high : List ℕ) (is_wide : Bool) (below : ℕ)
+    → Type 0
+AreFiled fold patterns low high is_wide below =
+    (p : ℕ) (pattern : List ℕ) → p < below → get_elem? patterns p ≡ some pattern → IsFiled fold pattern low high is_wide
+
+-- Any byte will do at the places from `count` on.
+abbrev pub IsOpen : (low high : List ℕ) (count : ℕ) → Type 0
+IsOpen low high count =
+    (base j byte bit : ℕ) → (base ≡ 0) ⊎ (base ≡ 128) → count ≤ j → j < 4 → byte < 256 → bit < 8
+    → Says low high (base + 32 * j) byte bit
+
+abbrev pub IsOnly : (fold : ℕ → ℕ) (patterns : List (List ℕ)) → prefilter-One → Type 0
+IsOnly fold patterns one =
+    ((x y : ℕ) → fold x ≡ fold y → x ≡ y)
+    × ((p : ℕ) (pattern : List ℕ) → get_elem? patterns p ≡ some pattern
+      → (get_elem? pattern 0 ≡ some one.first) × (get_elem? pattern 3 ≡ some one.fourth))
+
+abbrev pub Tells : (fold : ℕ → ℕ) (patterns : List (List ℕ)) (low high : List ℕ) (one : Option prefilter-One)
+    (is_wide : Bool) → Type 0
+Tells fold patterns low high one is_wide =
+    AreFiled fold patterns low high is_wide (length patterns)
+    × ((it : prefilter-One) → one ≡ some it → IsOnly fold patterns it)

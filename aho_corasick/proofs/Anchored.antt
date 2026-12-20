@@ -1,0 +1,124 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The same for a search whose matches have to start where the text does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Best use Best, Hit, best_after, best_up_to, hit_short, whole, word_at
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.specs use Match, Precedes
+from Rattle.aho_corasick.specs.Automaton use InTrie, IsWord, Kept, Out, Stops, Won
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard
+from native.List use drop, get_elem?, length, length-append, length-drop
+from std.Bool use true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- If a word is at the front of `x ++ y`, and isn't shorter than `x`, then it starts with `x`.
+fills : (x y w rest : List ℕ) → x ++ y ≡ w ++ rest → length x ≤ length w → (more : List ℕ) × (w ≡ x ++ more)
+fills [] _ w _ _ _ = (w, refl)
+fills (_ ∷ _) _ [] _ _ long = absurd (omega only (long))
+fills (a ∷ x) y (b ∷ w) rest is long =
+    let (more, part) = fills x y w rest (ap (drop 1) is) (omega only (long)) in
+    (more, ap (λ it. b ∷ it) part ∙ ap (λ it. it ∷ (x ++ more)) (sym (ap (λ it. first it) is)))
+  where
+    first : List ℕ → ℕ
+    first [] = a
+    first (it ∷ _) = it
+
+mod _ {kind : MatchKind} {patterns : List (List ℕ)} where
+  no_win : (x : List ℕ) → Won kind patterns x 0 → ⊥
+  no_win x won = absurd (omega only (won.2))
+
+  at_front : (x : List ℕ) (h : Match) → h.end ≡ length x → Hit kind patterns true x h → IsWord kind patterns x
+  at_front x h at_end hit =
+      subst (λ it. IsWord kind patterns (drop it x)) (hit.7 refl) (word_at x h at_end hit)
+
+  -- The text is a path in the trie, and the pattern `p` is all of it.
+  pub front_some : (x : List ℕ) (p : ℕ) (v : List ℕ) → get_elem? patterns p ≡ some v → length v ≡ length x
+      → Best kind patterns true x (length x) none ⊎ Stops kind
+      → Out kind patterns x (suc p)
+      → Best kind patterns true x (length x + 1) (some (record { pattern = p; start = 0; end = length x }))
+  front_some x p v is_v long before (m, short, (kept, is_w, least), _, _) =
+      let all : v ≡ drop m x = same_some (sym is_v ∙ is_w) in
+      let start : m ≡ 0 = omega only (long, ap length all, length-drop m x, short) in
+      let whole : v ≡ x = all ∙ ap (λ it. drop it x) start in
+      (omega, (x, kept, is_v ∙ ap some whole, omega, omega, [], sym (append-nil x), λ _. refl),
+        λ o soon hit first. go kind refl whole (is_v
+            ∙ ap some whole) (λ q less is. least q less (is ∙ ap some (ap (λ it. drop it x) (sym start)))) o
+                (hit_short x o hit) hit first)
+    where
+      all_is : (o : Match) → o.end ≡ length x → Hit kind patterns true x o → get_elem? patterns o.pattern ≡ some x
+      all_is o at_end hit =
+          hit.2 ∙ ap some (sym (whole x o at_end hit) ∙ ap (λ it. drop it x) (hit.7 refl))
+      split : (o : Match) → o.pattern < p → ((q : ℕ) → q < p → get_elem? patterns q ≡ some x → ⊥)
+          → Kept LeftmostFirst patterns p → get_elem? patterns p ≡ some x
+          → {w : List ℕ} (rest : List ℕ) → get_elem? patterns o.pattern ≡ some w → x ≡ w ++ rest → ⊥
+      split o less least _ _ {w} [] is_w is = least o.pattern less (is_w ∙ ap some (sym (is ∙ append-nil w)))
+      split o less _ kept is_x {w} (c ∷ rest) is_w is = kept o.pattern less (w, c, rest, is_w, is_x ∙ ap some is)
+      go : (it : MatchKind) → kind ≡ it → v ≡ x → get_elem? patterns p ≡ some x
+          → ((q : ℕ) → q < p → get_elem? patterns q ≡ some x → ⊥)
+          → (o : Match) → o.end ≤ length x → Hit kind patterns true x o
+          → Precedes it o (record { pattern = p; start = 0; end = length x }) → ⊥
+      go Standard is _ is_x least o short hit (inl early) =
+          elim before [
+            | inl nothing ↦ nothing o early hit
+            | inr does ↦ subst Stops is does
+          ]
+      go Standard _ _ is_x least o short hit (inr (_, inl less)) = omega only (less)
+      go Standard _ _ is_x least o short hit (inr (at_end, inr (_, less))) = least o.pattern less (all_is o at_end hit)
+      go LeftmostFirst _ _ is_x least o short hit (inl less) = omega only (less)
+      go LeftmostFirst is _ is_x least o short hit (inr (_, less)) =
+          let (w, _, is_w, _, _, rest, is_rest, zero_is) = hit in
+          split o less least (subst (λ it. Kept it patterns p) is kept) is_x rest is_w
+            (ap (λ it. drop it x) (sym (zero_is refl)) ∙ is_rest)
+      go LeftmostLongest _ _ is_x least o short hit (inl less) = omega only (less)
+      go LeftmostLongest _ _ is_x least o short hit (inr (_, inl less)) = omega only (less, short)
+      go LeftmostLongest _ _ is_x least o short hit (inr (_, inr (at_end, less))) =
+          least o.pattern less (all_is o (sym at_end) hit)
+
+  -- The text is a path in the trie, but not a pattern.
+  pub front_none : (x : List ℕ) (b : Option Match) → (IsWord kind patterns x → ⊥)
+      → Best kind patterns true x (length x) b
+      → Best kind patterns true x (length x + 1) b
+  front_none x none none_here nothing =
+      λ o soon hit.
+        let cases : (o.end < length x) ⊎ (length x ≤ o.end) = omega in
+        elim cases [
+          | inl before ↦ nothing o before hit
+          | inr after ↦ none_here (at_front x o (omega only (after, soon)) hit)
+        ]
+  front_none x (some m) none_here (less, is_hit, best) =
+      (omega only (less), is_hit, λ o soon hit first.
+        let cases : (o.end < length x) ⊎ (length x ≤ o.end) = omega in
+        elim cases [
+          | inl before ↦ best o before hit first
+          | inr after ↦ none_here (at_front x o (omega only (after, soon)) hit)
+        ])
+
+  -- What the state names shows whether the text is a pattern.
+  pub no_word : (x : List ℕ) (o : ℕ) → Out kind patterns x o
+      → ((p : ℕ) (v : List ℕ) → o ≡ suc p → get_elem? patterns p ≡ some v → length v ≢ length x)
+      → IsWord kind patterns x → ⊥
+  no_word x zero out _ is_word = out 0 omega is_word (no_win x)
+  no_word x (suc p) (m, short, (_, is_w, _), _, none_first) other is_word =
+      let cases : (m ≡ 0) ⊎ (0 < m) = omega in
+      elim cases [
+        | inl start ↦ other p (drop m x) refl is_w (ap (λ it. length (drop it x)) start)
+        | inr later ↦ none_first 0 later is_word
+      ]
+
+  -- The text has left the trie, so nothing that starts in front ends later.
+  pub left_stays : (x y : List ℕ) (b : Option Match) → (InTrie kind patterns x → ⊥)
+      → Best kind patterns true x (length x) b
+      → Best kind patterns true (x ++ y) (length (x ++ y) + 1) b
+  left_stays x y b out best =
+      best_up_to (x ++ y) (length x) (length (x ++ y) + 1) b (omega only (length-append x y))
+        (λ o after (w, kept, is_w, ends, _, rest, is, zero_is).
+          let (more, part) =
+              fills x y w rest (ap (λ it. drop it (x ++ y)) (sym (zero_is refl)) ∙ is)
+                (omega only (after, ends, zero_is refl)) in
+          out (inr (w, (o.pattern, kept, is_w), more, part)))
+        (best_after y x (length x) b omega best)

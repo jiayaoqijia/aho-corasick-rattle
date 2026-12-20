@@ -1,0 +1,70 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Searches for several words at once, and proves that a lexer built on this always takes the longest operator.
+
+ghost { from native.List use get_elem? as at, take };
+ghost { from Rattle.aho_corasick.types use LeftmostLongest };
+
+use aho_corasick::{AhoCorasick, Anchored, Input, MatchKind};
+
+/// The operator that the text starts with. If there are several, it's the longest.
+#[total]
+pub fn operator_at(operators: &AhoCorasick, text: &[u8]) -> Option<usize>
+    requires { (operators.now.kind ≡ LeftmostLongest) × (operators.now.ignores_case ≡ false) }
+    ensures longest {
+        (p : ℕ) → result ≡ Some p
+        → (own : List ℕ) × (at operators.now.patterns p ≡ Some own) × (take (length own) text.now ≡ own)
+          × ((q : ℕ) (other : List ℕ) → at operators.now.patterns q ≡ Some other → take (length other) text.now ≡ other
+            → length other ≤ length own)
+    }
+    ensures nothing {
+        result ≡ None → (q : ℕ) (other : List ℕ) → at operators.now.patterns q ≡ Some other
+        → take (length other) text.now ≢ other
+    }
+{
+    let found = operators.find(Input::new(text).anchored(Anchored::Yes))?;
+    Some(found.pattern().as_usize())
+}
+
+#[unconfined]
+fn main() {
+    let fruit = AhoCorasick::new(&["apple", "pear", "fig"]).unwrap();
+    let text = "a fig, an apple and a pear";
+    let found = fruit.find(text).unwrap();
+    assert!(found.pattern().as_usize() == 2 && found.start() == 2 && found.end() == 5);
+    for m in fruit.find_iter(text) {
+        println!("{} at {}", m.pattern().as_usize(), m.start());
+    }
+    assert!(fruit.replace_all(text, &["orange", "plum", "date"]) == "a date, an orange and a plum");
+    assert!(fruit.replace_all_bytes(b"a fig", &["orange", "plum", "date"]) == b"a date");
+
+    // Which match wins depends on the kind.
+    let words = ["abc", "b", "abcd"];
+    let first = |kind: MatchKind| -> usize {
+        let searcher = AhoCorasick::builder().match_kind(kind).build(&words).unwrap();
+        searcher.find("xabcd").unwrap().pattern().as_usize()
+    };
+    assert!(first(MatchKind::Standard) == 1);
+    assert!(first(MatchKind::LeftmostFirst) == 0);
+    assert!(first(MatchKind::LeftmostLongest) == 2);
+
+    // Matches that overlap, in the order of their ends.
+    let all = AhoCorasick::new(&words).unwrap();
+    let mut ends = Vec::new();
+    for m in all.find_overlapping_iter("xabcd") {
+        ends.push((m.pattern().as_usize(), m.end()));
+    }
+    assert!(ends == [(1, 3), (0, 4), (2, 5)]);
+
+    let any_case = AhoCorasick::builder().ascii_case_insensitive(true).build(&["warning", "error"]).unwrap();
+    assert!(any_case.is_match("3 Errors"));
+
+    let operators =
+        AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build(&["=", "==", "=>", "<", "<="]).unwrap();
+    assert!(operator_at(&operators, b"=> x") == Some(2));
+    assert!(operator_at(&operators, b"=x") == Some(0));
+    assert!(operator_at(&operators, b"x = 1") == None);
+    let found = operators.find(Input::new(b"x => y").range(2..6).anchored(Anchored::Yes)).unwrap();
+    assert!(found.pattern().as_usize() == 2 && found.start() == 2);
+}

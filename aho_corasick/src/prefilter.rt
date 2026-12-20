@@ -1,0 +1,346 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Skipping text where no pattern starts, 32 bytes at a time.
+//!
+//! The patterns are put in 8 or 16 groups. For each of their first 4 places, two small tables say which groups have a
+//! pattern with such a byte there: one by the byte's low 4 bits, and one by its high 4 bits. A pattern can only start
+//! where some group is left after all 8 look-ups, and a vector does each of these for many places at once. This method
+//! is known as Teddy, and comes from Hyperscan.
+
+ghost { from native.List use get_elem? as at_, take, drop };
+ghost { from native.Bits use test_bit };
+
+use crate::classes::fold;
+use core::simd::prelude::*;
+use core::simd::{LaneCount, Simd, SupportedLaneCount};
+use std::cell::Seen;
+use std::marker::Model;
+
+/// Finds places where a pattern may start. A contract sees whether case counts, and the patterns.
+#[derive(Drop)]
+pub(crate) struct Starts {
+    /// Entry `128 * (group / 8) + 32 * place + bits` has bit `group % 8` if a byte with these low bits may be there.
+    /// The same is 16 entries later, since a vector looks up its two halves apart.
+    low: [u8; 256],
+    /// The same for the high bits.
+    high: [u8; 256],
+    /// If there is just one pattern: its first and its fourth byte.
+    one: Option<One>,
+    /// Whether there are more than 8 groups.
+    is_wide: bool,
+    ignores_case: bool,
+    patterns: Seen<Vec<Vec<u8>>>,
+
+    ghost tells: { specs.starting.Tells (specs.fold ignores_case) patterns.1 low high one is_wide },
+}
+
+impl Model for Starts {
+    ghost Value = { Bool × List (List ℕ) };
+    ghost Starts = { λ low high one is_wide ignores_case patterns. (ignores_case, patterns.1) };
+}
+
+/// More patterns than this would let too many places through.
+const MOST: usize = 64;
+
+/// A step looks at 32 places, and at the 3 bytes after them.
+const STEP: usize = 35;
+
+#[inline(always)]
+fn load<const N: usize>(bytes: &[u8], at: usize) -> Simd<u8, N>
+where
+    LaneCount<N>: SupportedLaneCount,
+    requires { at + N ≤ length bytes.now }
+    ensures { result ≡ take N (drop at bytes.now) }
+{
+    unsafe { Simd::from_slice_unchecked(&bytes[at..]) }
+}
+
+/// The tables of 8 groups, for one place in the patterns.
+#[derive(Clone, Copy)]
+struct Place {
+    low: Simd<u8, 32>,
+    high: Simd<u8, 32>,
+}
+
+impl Place {
+    #[inline(always)]
+    fn of(low: &[u8; 256], high: &[u8; 256], at: usize) -> Place
+        requires { at + 32 ≤ 256 }
+        ensures { result ≡ record { low = take 32 (drop at low.now); high = take 32 (drop at high.now) } }
+    {
+        Place { low: load::<32>(low, at), high: load::<32>(high, at) }
+    }
+
+    /// For each of 32 bytes, the groups that may have it at this place.
+    #[inline(always)]
+    fn groups(self, bytes: &[u8], at: usize) -> Simd<u8, 32>
+        requires { at + 32 ≤ length bytes.now }
+        ensures {
+            (n bit : ℕ) → n < 32 → specs.starting.Has self bytes.now (at + n) bit
+            → (lane : ℕ) × (at_ result n ≡ Some lane) × (test_bit lane bit ≡ true)
+        }
+    {
+        let chunk = load::<32>(bytes, at);
+        let low = self.low.swizzle_dyn_within::<16>(chunk & Simd::splat(15));
+        let high = self.high.swizzle_dyn_within::<16>(chunk >> Simd::splat(4));
+        low & high
+    }
+}
+
+/// Tells where a pattern may start.
+trait Tells: Copy {
+    ghost may: { Self → (text : List ℕ) (at : ℕ) → Type 0 };
+
+    /// Which of 32 places in the text these are.
+    fn marks(self, bytes: &[u8], at: usize) -> Mask<i8, 32>
+        requires { at + 35 ≤ length bytes.now }
+        ensures { (n : ℕ) → n < 32 → may self bytes.now (at + n) → at_ (specs.starting.bools result) n ≡ Some true };
+}
+
+/// If there is just one pattern, then its first and its fourth byte are enough.
+#[derive(Clone, Copy)]
+struct One {
+    first: u8,
+    fourth: u8,
+}
+
+impl Tells for One {
+    ghost may = { specs.starting.MayOne };
+
+    #[inline(always)]
+    fn marks(self, bytes: &[u8], at: usize) -> Mask<i8, 32> {
+        load::<32>(bytes, at).simd_eq(Simd::splat(self.first))
+            & load::<32>(bytes, at + 3).simd_eq(Simd::splat(self.fourth))
+    }
+}
+
+/// The tables of 8 groups, for all 4 places.
+#[derive(Clone, Copy)]
+struct Eight {
+    a: Place,
+    b: Place,
+    c: Place,
+    d: Place,
+}
+
+impl Eight {
+    #[inline(always)]
+    fn of(low: &[u8; 256], high: &[u8; 256], at: usize) -> Eight
+        requires { at + 128 ≤ 256 }
+        ensures { specs.starting.AreCut low.now high.now at result }
+    {
+        Eight {
+            a: Place::of(low, high, at),
+            b: Place::of(low, high, at + 32),
+            c: Place::of(low, high, at + 64),
+            d: Place::of(low, high, at + 96),
+        }
+    }
+
+    /// For each of 32 places in the text, the groups that may have a pattern there.
+    #[inline(always)]
+    fn lanes(self, bytes: &[u8], at: usize) -> Simd<u8, 32>
+        requires { at + 35 ≤ length bytes.now }
+        ensures {
+            (n bit : ℕ) → n < 32 → specs.starting.HaveAll self bytes.now (at + n) bit
+            → (lane : ℕ) × (at_ result n ≡ Some lane) × (test_bit lane bit ≡ true)
+        }
+    {
+        let one = self.a.groups(bytes, at) & self.b.groups(bytes, at + 1);
+        one & self.c.groups(bytes, at + 2) & self.d.groups(bytes, at + 3)
+    }
+}
+
+impl Tells for Eight {
+    ghost may = { specs.starting.MayEight };
+
+    #[inline(always)]
+    fn marks(self, bytes: &[u8], at: usize) -> Mask<i8, 32> {
+        self.lanes(bytes, at).simd_ne(Simd::splat(0))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sixteen {
+    first: Eight,
+    second: Eight,
+}
+
+impl Tells for Sixteen {
+    ghost may = { specs.starting.MaySixteen };
+
+    #[inline(always)]
+    fn marks(self, bytes: &[u8], at: usize) -> Mask<i8, 32> {
+        (self.first.lanes(bytes, at) | self.second.lanes(bytes, at)).simd_ne(Simd::splat(0))
+    }
+}
+
+/// The first place from `from` on where a pattern may start, or 3 places before `end`.
+#[inline(always)]
+fn look<T: Tells>(tables: T, haystack: &[u8], from: usize, end: usize) -> usize
+    requires { (35 ≤ end) × (from ≤ end) × (end ≤ length haystack.now) }
+    ensures { (from ≤ result) × (result ≤ end) }
+    ensures skips {
+        (place : ℕ) → from ≤ place → place < result → (place + 3 < end) × ¬ T-Tells.may tables haystack.now place
+    }
+{
+    let mut at = from;
+    'look: while end - at >= STEP {
+        if let Some(i) = tables.marks(haystack, at).first_set() {
+            return at + i;
+        }
+        at += 32;
+    }
+    if end - at <= 3 {
+        return at;
+    }
+    // The last 32 places. Some of them have been looked at.
+    let back = end - STEP;
+    let marks = tables.marks(haystack, back).to_bitmask() >> (at - back);
+    if marks == 0 {
+        return end - 3;
+    }
+    at + marks.trailing_zeros() as usize
+}
+
+/// Says that a pattern of the groups in `bits` may have this byte at this place.
+fn mark(low: &mut [u8; 256], high: &mut [u8; 256], at: usize, byte: u8, bits: u8)
+    requires { at + 32 ≤ 256 }
+    ensures { specs.starting.Grows low.old low.new × specs.starting.Grows high.old high.new }
+    ensures says { (bit : ℕ) → test_bit bits bit ≡ true → specs.starting.Says low.new high.new at byte bit }
+{
+    let (under, over) = ((byte & 15) as usize, (byte >> 4) as usize);
+    low[at + under] |= bits;
+    low[at + 16 + under] |= bits;
+    high[at + over] |= bits;
+    high[at + 16 + over] |= bits;
+}
+
+#[inline(never)]
+fn look_one(one: One, haystack: &[u8], from: usize, end: usize) -> usize
+    requires { (35 ≤ end) × (from ≤ end) × (end ≤ length haystack.now) }
+    ensures { (from ≤ result) × (result ≤ end) }
+    ensures skips {
+        (place : ℕ) → from ≤ place → place < result → (place + 3 < end) × ¬ specs.starting.MayOne one haystack.now place
+    }
+{
+    look(one, haystack, from, end)
+}
+
+#[inline(never)]
+fn look_eight(low: &[u8; 256], high: &[u8; 256], haystack: &[u8], from: usize, end: usize) -> usize
+    requires { (35 ≤ end) × (from ≤ end) × (end ≤ length haystack.now) }
+    ensures { (from ≤ result) × (result ≤ end) }
+    ensures skips {
+        (place : ℕ) → from ≤ place → place < result
+        → (place + 3 < end)
+          × ((tables : types.prefilter-Eight) × specs.starting.AreCut low.now high.now 0 tables
+            × ¬ specs.starting.MayEight tables haystack.now place)
+    }
+{
+    look(Eight::of(low, high, 0), haystack, from, end)
+}
+
+#[inline(never)]
+fn look_sixteen(low: &[u8; 256], high: &[u8; 256], haystack: &[u8], from: usize, end: usize) -> usize
+    requires { (35 ≤ end) × (from ≤ end) × (end ≤ length haystack.now) }
+    ensures { (from ≤ result) × (result ≤ end) }
+    ensures skips {
+        (place : ℕ) → from ≤ place → place < result
+        → (place + 3 < end)
+          × ((tables : types.prefilter-Sixteen) × specs.starting.AreCut low.now high.now 0 tables.first
+            × specs.starting.AreCut low.now high.now 128 tables.second
+            × ¬ specs.starting.MaySixteen tables haystack.now place)
+    }
+{
+    let tables = Sixteen { first: Eight::of(low, high, 0), second: Eight::of(low, high, 128) };
+    look(tables, haystack, from, end)
+}
+
+impl Starts {
+    /// None, if skipping wouldn't help.
+    pub(crate) fn new(patterns: &Vec<Vec<u8>>, ignores_case: bool) -> Option<Starts>
+        ensures { (it : _) → result ≡ Some it → it ≡ (ignores_case, patterns.now) }
+    {
+        let len = patterns.len();
+        if len == 0 || len > MOST {
+            return None;
+        }
+        // The first places that all patterns have, up to 4.
+        let mut count = 4;
+        let mut p = 0;
+        'shortest: while p < len {
+            let own = patterns[p].len();
+            if own < count {
+                count = own;
+            }
+            p += 1;
+        }
+        if count < 3 {
+            return None;
+        }
+        let mut low = [0u8; 256];
+        let mut high = [0u8; 256];
+        // Any byte will do at the other places.
+        let mut i = 32 * count;
+        'others: while i < 128 {
+            low[i] = 255;
+            high[i] = 255;
+            low[i + 128] = 255;
+            high[i + 128] = 255;
+            i += 1;
+        }
+        let is_wide = len > 8;
+        p = 0;
+        'patterns: while p < len {
+            let pattern: &[u8] = &patterns[p];
+            // Patterns that start with the same letter are in one group, so that few groups are left after the first
+            // place.
+            let group = if is_wide { fold(ignores_case, pattern[0]) as usize & 15 } else { p & 7 };
+            let table = (group >> 3) << 7;
+            let bits = 1u8 << (group & 7);
+            let mut j = 0;
+            'places: while j < count {
+                let byte = fold(ignores_case, pattern[j]);
+                mark(&mut low, &mut high, table + 32 * j, byte, bits);
+                if ignores_case && 97 <= byte && byte <= 122 {
+                    mark(&mut low, &mut high, table + 32 * j, byte - 32, bits);
+                }
+                j += 1;
+            }
+            p += 1;
+        }
+        let only: &[u8] = &patterns[0];
+        let one =
+            if len == 1 && count == 4 && !ignores_case { Some(One { first: only[0], fourth: only[3] }) } else { None };
+        Some(Starts { low, high, one, is_wide, ignores_case, patterns: Seen::of(patterns) })
+    }
+
+    /// A place from `from` on before which no pattern starts. It's where one may start, or near `end`, or `from` itself
+    /// if the last places were close to each other.
+    #[inline(always)]
+    pub(crate) fn skip(&self, haystack: &[u8], from: usize, end: usize, pause: &mut usize) -> usize
+        requires { (from ≤ end) × (end ≤ length haystack.now) }
+        ensures { (from ≤ result) × (result ≤ end) }
+        ensures skips {
+            (place : ℕ) → from ≤ place → place < result
+            → ¬ specs.automaton.IsStart (specs.fold self.now.0) self.now.1 haystack.now end place
+        }
+    {
+        if from < *pause || end < STEP || end - from < 8 {
+            return from;
+        }
+        let to = if let Some(one) = self.one {
+            look_one(one, haystack, from, end)
+        } else if self.is_wide {
+            look_sixteen(&self.low, &self.high, haystack, from, end)
+        } else {
+            look_eight(&self.low, &self.high, haystack, from, end)
+        };
+        if to - from < 16 {
+            *pause = to.wrapping_add(32);
+        }
+        to
+    }
+}

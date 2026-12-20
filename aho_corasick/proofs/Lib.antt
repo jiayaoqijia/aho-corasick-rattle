@@ -1,0 +1,40 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Anchored
+pub mod Answers
+pub mod Best
+pub mod Builders
+pub mod Building
+pub mod Classes
+pub mod Classing
+pub mod Completing
+pub mod Filing
+pub mod Filling
+pub mod Following
+pub mod Fronting
+pub mod Inserting
+pub mod Iterating
+pub mod Lanes
+pub mod Machine
+pub mod Order
+pub mod Overlapping
+pub mod Packing
+pub mod Prefiltering
+pub mod Replacing
+pub mod Rows
+pub mod Scanning
+pub mod Searching
+pub mod States
+pub mod Suffixes
+pub mod Symbols
+pub mod Tries
+pub mod Walking
+pub mod Written
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

@@ -1,0 +1,130 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `replace_all` has written before each match.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.specs use
+    Finding, FindsAll, FindsNext, Input, IsMatch, Match, Replaced, Searcher, Steps, moved_on, whole
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use drop, get_elem?, length, take
+from native.Nat use le_refl
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Where the next match is
+
+in_input : (searcher : Searcher) (input : Input) (m : Match) → IsMatch searcher input m
+    → (input.start ≤ m.start) × (m.start ≤ m.end) × (m.end ≤ input.end) × (m.pattern < length searcher.patterns)
+in_input searcher input m (w, is_w, ends, after, before, _, _) =
+    (after, omega only (ends), before, at_bound searcher.patterns m.pattern is_w)
+
+pub next_in : (searcher : Searcher) (input : Input) (last : Option ℕ) (m : Match)
+    → FindsNext searcher input last (some m)
+    → (input.start ≤ m.start) × (m.start ≤ m.end) × (m.end ≤ input.end) × (m.pattern < length searcher.patterns)
+next_in searcher input last m (inl ((is_match, _), _)) = in_input searcher input m is_match
+next_in searcher input last m (inr (_, _, _, (is_match, _))) =
+    let (after, order, before, is_pattern) = in_input searcher (record input { start = input.start + 1 }) m is_match in
+    (omega only (after), order, before, is_pattern)
+
+-- ---- What has been written
+
+mod _ {T : Type 0} (Passed : Match → Type 0) (gives : T → List ℕ → Type 0) (texts : List T) (searcher : Searcher)
+    (text : List ℕ) where
+  -- All of it is right, if what comes after it is right for the matches from here on.
+  abbrev pub Goes : (new : List ℕ) (done : ℕ) (input : Input) (last : Option ℕ) → Type 0
+  Goes new done input last =
+      (rest : List Match) (after : List ℕ) → FindsAll searcher input last rest
+      → Replaced Passed gives texts text done rest after
+      → (all : List Match) × FindsAll searcher (whole text) none all
+        × Replaced Passed gives texts text 0 all (new ++ after)
+
+  writes : (new : List ℕ) (done : ℕ) (input : Input) (last : Option ℕ) (m : Match) (t : T) (bytes : List ℕ)
+      → Goes new done input last → FindsNext searcher input last (some m) → (Passed m → ⊥)
+      → get_elem? texts m.pattern ≡ some t → gives t bytes
+      → Goes ((new ++ take (m.start - done) (drop done text)) ++ bytes) m.end (record input { start = m.end })
+        (some m.end)
+  writes new done input last m t bytes goes next counts there given rest after finds is_after =
+      let piece = take (m.start - done) (drop done text) in
+      let (all, finds_all, is_all) =
+          goes (m ∷ rest) (piece ++ bytes ++ after) (next, finds)
+            (inr (counts, t, bytes, after, there, given, refl, is_after)) in
+      let same : new ++ (piece ++ bytes ++ after) ≡ ((new ++ piece) ++ bytes) ++ after =
+          simp append_assoc in
+      (all, finds_all, subst (Replaced Passed gives texts text 0 all) same is_all)
+
+  passes : (new : List ℕ) (done : ℕ) (input : Input) (last : Option ℕ) (m : Match)
+      → Goes new done input last → FindsNext searcher input last (some m) → Passed m
+      → Goes new done (record input { start = m.end }) (some m.end)
+  passes new done input last m goes next passed rest after finds is_after =
+      goes (m ∷ rest) after (next, finds) (inl (passed, is_after))
+
+  ends : (new : List ℕ) (done : ℕ) (input : Input) (last : Option ℕ) → Goes new done input last
+      → FindsNext searcher input last none
+      → (all : List Match) × FindsAll searcher (whole text) none all
+        × Replaced Passed gives texts text 0 all (new ++ drop done text)
+  ends new done input last goes next = goes [] (drop done text) next refl
+
+  -- What holds before each match: `it` is where the iterator is, and the text up to `done` has been written.
+  abbrev pub Holds : (new : List ℕ) (done : ℕ) (it : Finding) → Type 0
+  Holds new done it =
+      (it.searcher ≡ searcher) × (it.input ≡ record (whole text) { start = it.input.start }) × (done ≤ it.input.start)
+      × (it.input.start ≤ length text) × Goes new done it.input it.last
+
+  mod _ (new : List ℕ) (done : ℕ) (before : Finding) (holds : Holds new done before) (found : Option Match)
+      (it : Finding) (step : Steps before found it) where
+    pub its_next : (m : Match) → found ≡ some m → FindsNext searcher before.input before.last (some m)
+    its_next m is =
+        subst (λ s. FindsNext s before.input before.last (some m)) holds.0
+          (subst (FindsNext before.searcher before.input before.last) is step.0)
+
+    pub its_place : (m : Match) → found ≡ some m
+        → (done ≤ m.start) × (m.start ≤ m.end) × (m.end ≤ length text) × (m.pattern < length searcher.patterns)
+    its_place m is =
+        let (after, order, inside, is_pattern) =
+            next_in searcher before.input before.last m (its_next m is) in
+        let end_is : before.input.end ≡ length text = ap (λ input. input.end) holds.1 in
+        (omega only (after, holds.2), order, omega only (inside, end_is), is_pattern)
+
+    -- Nothing but the place changes.
+    goes_on : (m : Match) (more : List ℕ) (to : ℕ) → found ≡ some m → to ≤ m.end
+        → Goes more to (record before.input { start = m.end }) (some m.end) → Holds more to it
+    goes_on m more to is short goes =
+        let it_is : moved_on before (some m) ≡ it = sym (step.1 ∙ ap (moved_on before) is) in
+        subst (Holds more to) it_is
+          (holds.0, ap (λ input. record input { start = m.end }) holds.1, short, (its_place m is).2, goes)
+
+    pub replaces : (m : Match) (t : T) (bytes : List ℕ) → found ≡ some m → (Passed m → ⊥)
+        → get_elem? texts m.pattern ≡ some t → gives t bytes
+        → Holds ((new ++ take (m.start - done) (drop done text)) ++ bytes) m.end it
+    replaces m t bytes is counts there given =
+        goes_on m ((new ++ take (m.start - done) (drop done text)) ++ bytes) m.end is (le_refl _)
+          (writes new done before.input before.last m t bytes holds.4 (its_next m is) counts there given)
+
+    pub leaves : (m : Match) → found ≡ some m → Passed m → Holds new done it
+    leaves m is passed =
+        let (after, order, _, _) = its_place m is in
+        goes_on m new done is (omega only (after, order))
+          (passes new done before.input before.last m holds.4 (its_next m is) passed)
+
+    pub ends_with : found ≡ none
+        → (all : List Match) × FindsAll searcher (whole text) none all
+          × Replaced Passed gives texts text 0 all (new ++ drop done text)
+    ends_with is =
+        ends new done before.input before.last holds.4
+          (subst (λ s. FindsNext s before.input before.last none) holds.0
+            (subst (FindsNext before.searcher before.input before.last) is step.0))
+
+  pub at_first : (it : Finding) → (it.searcher ≡ searcher) → it.input ≡ whole text → it.last ≡ none → Holds [] 0 it
+  at_first it searcher_is input_is last_is =
+      (searcher_is, input_is ∙ ap (λ n. record (whole text) { start = n }) (sym start_is), omega, omega only (start_is),
+        λ rest after finds is_after.
+          (rest,
+            subst (λ last. FindsAll searcher (whole text) last rest) last_is
+              (subst (λ input. FindsAll searcher input it.last rest) input_is finds),
+            is_after))
+    where
+      start_is : it.input.start ≡ 0
+      start_is = ap (λ input. input.start) input_is

@@ -1,0 +1,15 @@
+{
+  "name": "aho-corasick-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use aho-corasick-rattle, a proved search for many patterns at once in Rattle: find, replace, overlapping and leftmost matches.",
+  "plugins": [
+    {
+      "name": "aho-corasick-rattle",
+      "source": "./",
+      "description": "Use aho-corasick-rattle, a proved search for many patterns at once in Rattle: find, replace, overlapping and leftmost matches."
+    }
+  ]
+}

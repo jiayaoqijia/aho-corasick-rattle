@@ -1,0 +1,201 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- All states of the automaton, in the order of their words' lengths.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Completing use GoesOn, now_finished, shorter, still_finished
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.specs.Automaton use Deep, Files, Finished, IsMachine, IsOrder, LeadsTo, RowUpTo, Stops
+from Rattle.aho_corasick.types use MatchKind, machine-Machine, trie-Trie
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, has_some, same_or_not
+from native.List use get_elem?, length, length-append, length-replicate, replicate, set
+from std.Bool use Bool, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+split_last : (w : List ℕ) → (w ≡ []) ⊎ ((v : List ℕ) × (c : ℕ) × (w ≡ v ++ [ c ]))
+split_last [] = inl refl
+split_last (x ∷ w) = inr (go x w (split_last w))
+  where
+    go : (x : ℕ) (w : List ℕ) → (w ≡ []) ⊎ ((v : List ℕ) × (c : ℕ) × (w ≡ v ++ [ c ]))
+        → (v : List ℕ) × (c : ℕ) × (x ∷ w ≡ v ++ [ c ])
+    go x w (inl empty) = ([], x, ap (λ it. x ∷ it) empty)
+    go x w (inr (v, c, is)) = (x ∷ v, c, ap (λ it. x ∷ it) is)
+
+abbrev pub FinishedUpTo : MatchKind → List (List ℕ) → List (List ℕ) → (stride : ℕ) → machine-Machine → (order : List ℕ)
+    → (at : ℕ) → Type 0
+FinishedUpTo kind patterns words stride machine order at =
+    Finished kind patterns words stride machine 0
+    × (get_elem? machine.fail 1 ≡ some 0) × (get_elem? machine.out 0 ≡ some 0)
+    × ((i key s d : ℕ) → i < at → get_elem? order i ≡ some key → key ≡ d * 2 ^ 32 + s → s < 2 ^ 32
+      → Finished kind patterns words stride machine s)
+
+mod _ {kind : MatchKind} {patterns : List (List ℕ)} {stride : ℕ} {words : List (List ℕ)} (trie : trie-Trie)
+    (files : Files kind patterns stride (length patterns) [] words trie.table trie.own trie.homes)
+    (deep : Deep words trie.depth) (few : length words < 2 ^ 32) (order : List ℕ) (ordered : IsOrder trie.depth order)
+        where
+  -- ---- The state at `at` comes next
+
+  mod _ (machine : machine-Machine) (at : ℕ) (up_to : FinishedUpTo kind patterns words stride machine order at)
+      (s d : ℕ) (is_state : s ≢ 0) (next : get_elem? order at ≡ some (d * 2 ^ 32 + s))
+      (at_depth : get_elem? trie.depth s ≡ some d) where
+    behind : (p : ℕ) (v : List ℕ) → p ≢ 0 → get_elem? words p ≡ some v → length v < d
+        → Finished kind patterns words stride machine p
+    behind p v one word less =
+        let (i, there) = ordered.every p (length v) one (deep.1 p v word) in
+        let small : p < 2 ^ 32 = omega only (at_bound words p word, few) in
+        let cases : (i < at) ⊎ (at ≤ i) = omega in
+        elim cases [
+          | inl before ↦ up_to.3 i (length v * 2 ^ 32 + p) p (length v) before there refl small
+          | inr after ↦
+              elim (same_or_not at i) [
+                | inl same ↦
+                    let keys : d * 2 ^ 32 + s ≡ length v * 2 ^ 32 + p =
+                        same_some (sym next ∙ ap (get_elem? order) same ∙ there) in
+                    absurd (omega only (keys, less, small))
+                | inr other ↦
+                    let keys : d * 2 ^ 32 + s ≤ length v * 2 ^ 32 + p =
+                        ordered.sorted at i (d * 2 ^ 32 + s) (length v * 2 ^ 32 + p) (omega only (after, other)) next
+                            there in
+                    absurd (omega only (keys, less, small))
+              ]
+        ]
+
+    pub word_of : (w : List ℕ) × (get_elem? words s ≡ some w) × (length w ≡ d)
+    word_of =
+        let (w, word) = has_some words s (omega only (at_bound trie.depth s at_depth, deep.0)) in
+        (w, word, same_some (sym (deep.1 s w word) ∙ at_depth))
+
+    pub arrives : (w : List ℕ) → get_elem? words s ≡ some w → length w ≡ d → (f : ℕ) → get_elem? machine.fail s ≡ some f
+        → LeadsTo kind patterns words 1 w f × Finished kind patterns words stride machine f × (f < length words)
+    arrives w word long f goes =
+        let leads : LeadsTo kind patterns words 1 w f = elim (split_last w) [
+              | inl empty ↦
+                  let one : s ≡ 1 =
+                      files.apart s 1 [] is_state (λ is. absurd (omega only (is))) (word ∙ ap some empty) files.root in
+                  let none_here : f ≡ 0 = same_some (sym goes ∙ ap (get_elem? machine.fail) one ∙ up_to.1) in
+                  inl (none_here, λ j late live. absurd (omega only (late, live.0, ap length empty)))
+              | inr (v, c, is) ↦
+                  let (p, one, _, above, _) = files.parent s c v is_state (word ∙ ap some is) in
+                  let shorter_v : length v < d = omega only (long, ap length is, length-append v [ c ]) in
+                  subst (λ it. LeadsTo kind patterns words 1 it f) (sym is)
+                    ((behind p v one above shorter_v).fails c s f v is_state one above (word ∙ ap some is) goes).0
+            ] in
+        let (row_f, small) : Finished kind patterns words stride machine f × (f < length words) =
+            elim (shorter files w f leads) [
+              | inl dead ↦
+                  (subst (Finished kind patterns words stride machine) (sym dead) up_to.0,
+                    omega only (dead, at_bound words 1 files.root))
+              | inr (v, alive, there, less) ↦ (behind f v alive there (omega only (less, long)), at_bound words f there)
+            ] in
+        (leads, row_f, small)
+
+    mod _ (stops : Bool) (first : ℕ) (does_stop : (stops ≡ true → Stops kind) × (Stops kind → stops ≡ true))
+        (first_fits : (c : ℕ) → GoesOn files [] c first) (after : machine-Machine)
+        (sizes : (length machine.out ≡ length words) × (length machine.fail ≡ length words))
+        (filled : (f : ℕ) → get_elem? machine.fail s ≡ some f
+          → RowUpTo stops stride first s f stride trie (record machine { out = after.out }) after)
+        (named : (o f g : ℕ) → get_elem? trie.own s ≡ some o → get_elem? machine.fail s ≡ some f
+          → get_elem? machine.out f ≡ some g
+          → (v : ℕ) × (after.out ≡ set machine.out s v) × (((o ≢ 0) × (v ≡ o)) ⊎ ((o ≡ 0) × (v ≡ g)))) where
+      pub one_more : FinishedUpTo kind patterns words stride after order (at + 1)
+      one_more =
+          let (w, word, long) = word_of in
+          let in_words : s < length words = at_bound words s word in
+          let (f, goes) = has_some machine.fail s (omega only (in_words, sizes.1)) in
+          let (leads, row_f, f_small) = arrives w word long f goes in
+          let (o, entry_o) = has_some trie.own s (omega only (in_words, files.own_long)) in
+          let (g, entry_g) = has_some machine.out f (omega only (f_small, sizes.0)) in
+          let (v, out_is, way) = named o f g entry_o goes entry_g in
+          let none_there : f ≡ 0 → g ≡ 0 =
+              λ dead. same_some (sym entry_g ∙ ap (get_elem? machine.out) dead ∙ up_to.2) in
+          let this : Finished kind patterns words stride after s =
+              now_finished files stops first does_stop first_fits trie.depth machine after s f w is_state word
+                  (filled f goes)
+                leads row_f o g v entry_o entry_g none_there out_is (omega only (in_words, sizes.0)) way
+                    files.own_long in
+          let others : (u : ℕ) → u ≢ s → Finished kind patterns words stride machine u
+                → Finished kind patterns words stride after u =
+              λ u other old.
+                still_finished files stops first does_stop first_fits trie.depth machine after s f w is_state word
+                    (filled f goes)
+                  u other v out_is old in
+          (others 0 (λ is. is_state (sym is)) up_to.0,
+            (let (x, entry) = has_some after.fail 1
+                  (omega only (at_bound machine.fail 1 up_to.1, (filled f goes).fail_long)) in
+              entry
+              ∙ ap some
+                (elim ((filled f goes).fails 1 x entry) [
+                  | inl (old, _) ↦ same_some (sym old ∙ up_to.1)
+                  | inr (c, _, fits, child, alive, _, _) ↦
+                      absurd
+                        (omega only
+                          (ap length (same_some (sym files.root ∙ files.child s c 1 w is_state word fits child alive)),
+                            length-append w [ c ]))
+                ])),
+            ap (λ it. get_elem? it 0) out_is ∙ at_set_other machine.out s 0 v (λ is. is_state (sym is)) ∙ up_to.2,
+            λ i key t e before there is small.
+              elim (same_or_not t s) [
+                | inl same ↦ subst (Finished kind patterns words stride after) (sym same) this
+                | inr other ↦
+                    let earlier : i < at =
+                        elim (same_or_not i at) [
+                          | inl last ↦
+                              let keys : e * 2 ^ 32 + t ≡ d * 2 ^ 32 + s =
+                                  same_some (ap some (sym is) ∙ sym there ∙ ap (get_elem? order) last ∙ next) in
+                              absurd (other (omega only (keys, small, in_words, few)))
+                          | inr not_last ↦ omega only (before, not_last)
+                        ] in
+                    others t other (up_to.3 i key t e earlier there is small)
+              ])
+
+  -- ---- All of them
+
+  pub all_finished : (machine : machine-Machine) (at : ℕ) → length order ≤ at
+      → FinishedUpTo kind patterns words stride machine order at
+      → length machine.table ≡ length words * stride → length machine.out ≡ length words
+      → length machine.fail ≡ length words
+      → IsMachine kind patterns words stride machine
+  all_finished machine at all up_to one two three =
+      record {
+        table_long = one;
+        out_long = two;
+        fail_long = three;
+        dead = up_to.2;
+        finished = λ s less.
+          elim (same_or_not s 0) [
+            | inl is ↦ subst (Finished kind patterns words stride machine) (sym is) up_to.0
+            | inr is_state ↦
+                let (w, word) = has_some words s less in
+                let (i, there) = ordered.every s (length w) is_state (deep.1 s w word) in
+                up_to.3 i (length w * 2 ^ 32 + s) s (length w) (omega only (at_bound order i there, all)) there refl
+                  (omega only (less, few))
+          ];
+      }
+
+-- ---- None of them yet
+
+pub none_finished : (kind : MatchKind) (patterns words : List (List ℕ)) (stride states : ℕ) (order : List ℕ)
+    → 1 < states → states ≡ length words
+    → FinishedUpTo kind patterns words stride
+      (record { table = replicate (states * stride) 0; out = replicate states 0; fail = replicate states 0 }) order 0
+none_finished kind patterns words stride states order some_states is =
+    (record {
+      row = λ c t fits entry.
+        let none_there : t ≡ 0 =
+            same_some
+              (sym entry
+                ∙ at_replicate (states * stride) (0 * stride + c) 0
+                  (omega only (at_bound (replicate (states * stride) 0) (0 * stride + c) entry, length-replicate {A =
+                      ℕ} (states * stride) 0))) in
+        (((λ _. none_there), λ w alive _. absurd (alive refl)), omega only (none_there, some_states, is));
+      ends = λ o _ w alive _. absurd (alive refl);
+      fails = λ c t f w _ alive _ _ _. absurd (alive refl);
+    },
+      at_replicate states 1 0 some_states,
+      at_replicate states 0 0 (omega only (some_states)),
+      λ i key s d less _ _ _. absurd (omega only (less)))

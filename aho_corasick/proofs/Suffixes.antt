@@ -1,0 +1,182 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Which starts of a match are still open after some text, and how one more byte changes that.
+--
+-- A start `k` is live in the text `x` if what comes after it begins some pattern, and if no earlier start has won
+-- already. An automaton's state stands for the first live start. So its step has to lead to the first one that is live
+-- after one more symbol, and `carry` says when it does.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.aho_corasick.specs.Automaton as Automaton
+from native.List use drop, drop-append_of_le, drop-drop, drop-length, get_elem?, length, length-append, length-drop
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+nothing_in_front : (a b : List ℕ) → a ++ b ≡ [] → a ≡ []
+nothing_in_front [] _ _ = refl
+nothing_in_front (_ ∷ _) _ is = absurd (omega only (ap length is))
+
+-- A word at the front of a text with one more byte is all of it, or it was there before.
+pub snoc_split : (a w rest : List ℕ) (c : ℕ) → a ++ [ c ] ≡ w ++ rest
+    → (w ≡ a ++ [ c ]) ⊎ ((more : List ℕ) × (a ≡ w ++ more))
+snoc_split a [] _ _ _ = inr (a, refl)
+snoc_split [] (y ∷ w) rest c is =
+    let empty : w ≡ [] = nothing_in_front w rest (sym (ap (drop 1) is)) in
+    inl (ap (λ it. y ∷ it) empty ∙ sym (head_is y (w ++ rest) is))
+  where
+    head_is : (y : ℕ) (rest : List ℕ) → [ c ] ≡ y ∷ rest → [ c ] ≡ [ y ]
+    head_is y rest is = ap (λ it. [ first it ]) is
+      where
+        first : List ℕ → ℕ
+        first [] = c
+        first (x ∷ _) = x
+snoc_split (x ∷ a) (y ∷ w) rest c is =
+    elim (snoc_split a w rest c (ap (drop 1) is)) [
+      | inl all ↦ inl (cons_is all)
+      | inr (more, part) ↦ inr (more, cons_is' part)
+    ]
+  where
+    same_head : x ≡ y
+    same_head = ap (λ it. first it) is
+      where
+        first : List ℕ → ℕ
+        first [] = x
+        first (it ∷ _) = it
+    cons_is : {tail : List ℕ} → w ≡ tail → y ∷ w ≡ x ∷ tail
+    cons_is all = ap (λ it. it ∷ w) (sym same_head) ∙ ap (λ it. x ∷ it) all
+    cons_is' : {more : List ℕ} → a ≡ w ++ more → x ∷ a ≡ y ∷ (w ++ more)
+    cons_is' {more} part = ap (λ it. x ∷ it) part ∙ ap (λ it. it ∷ (w ++ more)) same_head
+
+mod _ (stops : Type 0) (InTrie IsWord : List ℕ → Type 0) where
+  abbrev Stopped : (x : List ℕ) → ℕ → Type 0
+  Stopped = Automaton.Stopped stops InTrie IsWord
+
+  abbrev Live : (x : List ℕ) → ℕ → Type 0
+  Live = Automaton.Live stops InTrie IsWord
+
+  abbrev Leads : (words : List (List ℕ)) (a : ℕ) (x : List ℕ) (s : ℕ) → Type 0
+  Leads = Automaton.Leads stops InTrie IsWord
+
+  mod _ (trie_empty : InTrie []) (trie_front : (w : List ℕ) (c : ℕ) → InTrie (w ++ [ c ]) → InTrie w)
+      (word_in : (w : List ℕ) → IsWord w → InTrie w) where
+    back : (x : List ℕ) (c : ℕ) (k : ℕ) → k ≤ length x → drop k (x ++ [ c ]) ≡ drop k x ++ [ c ]
+    back x c k short = drop-append_of_le k x [ c ] short
+
+    stopped_on : (x : List ℕ) (c k : ℕ) → k ≤ length x → Stopped x k → Stopped (x ++ [ c ]) k
+    stopped_on x c k short (does, j, before, w, is_word, rest, is) =
+        (does, j, before, w, is_word, rest ++ [ c ],
+          back x c j (omega only (before, short)) ∙ ap (λ it. it ++ [ c ]) is ∙ append_assoc w rest [ c ])
+
+    -- What is live after one more byte was live before, except for the start behind that byte.
+    live_before : (x : List ℕ) (c k : ℕ) → k ≤ length x → Live (x ++ [ c ]) k → Live x k
+    live_before x c k short (_, in_trie, unwon) =
+        (short, trie_front (drop k x) c (subst InTrie (back x c k short) in_trie),
+          λ stopped. unwon (stopped_on x c k short stopped))
+
+    stopped_later : (x : List ℕ) (j k : ℕ) → j ≤ k → Stopped x j → Stopped x k
+    stopped_later _ j k later (does, i, before, w, is_word, rest, is) =
+        (does, i, omega only (before, later), w, is_word, rest, is)
+
+    mod _ (x : List ℕ) (c a k : ℕ) (from : a ≤ k) (live : Live x k)
+        (first : (j : ℕ) → a ≤ j → j < k → Live x j → ⊥)
+        (quiet : (j : ℕ) → j < a → stops → IsWord (drop j x ++ [ c ]) → ⊥) where
+      tail : List ℕ
+      tail = drop k x ++ [ c ]
+
+      tail_is : (m : ℕ) → drop m (drop k x ++ [ c ]) ≡ drop (k + m) (x ++ [ c ])
+      tail_is m = ap (drop m) (sym (back x c k live.0)) ∙ drop-drop m k (x ++ [ c ])
+
+      tail_long : length (drop k x ++ [ c ]) + k ≡ length x + 1
+      tail_long =
+          let one = length-append (drop k x) [ c ] in
+          let two = length-drop k x in
+          omega only (one, two, live.0)
+
+      -- A start that won did so from `k` on.
+      stopped_tail : (m : ℕ) → Stopped (x ++ [ c ]) (k + m) → Stopped (drop k x ++ [ c ]) m
+      stopped_tail m (does, j, before, w, is_word, rest, is) =
+          let cases : (k ≤ j) ⊎ (j < k) = omega in
+          elim cases [
+            | inl late ↦
+                (does, j - k, omega only (late, before), w, is_word, rest,
+                  tail_is (j - k) ∙ ap (λ it. drop it (x ++ [ c ])) (omega only (late)) ∙ is)
+            | inr early ↦
+                absurd
+                  (elim (snoc_split (drop j x) w rest c (sym (back x c j (omega only (early, live.0))) ∙ is)) [
+                    | inl all ↦
+                        let cases : (j < a) ⊎ (a ≤ j) = omega in
+                        elim cases [
+                          | inl front ↦ quiet j front does (subst IsWord all is_word)
+                          | inr behind ↦
+                              first j behind early
+                                (omega only (early, live.0),
+                                  trie_front (drop j x) c (word_in _ (subst IsWord all is_word)),
+                                  λ stopped. live.2 (stopped_later x j k (omega only (early)) stopped))
+                        ]
+                    | inr (more, part) ↦ live.2 (does, j, early, w, is_word, more, part)
+                  ])
+          ]
+
+      live_tail : (m : ℕ) → Live (x ++ [ c ]) (k + m) → Live (drop k x ++ [ c ]) m
+      live_tail m (short, in_trie, unwon) =
+          (omega only (short, tail_long, length-append x [ c ]),
+            subst InTrie (sym (tail_is m)) in_trie,
+            λ (does, j, before, w, is_word, rest, is).
+              unwon (does, k + j, omega only (before), w, is_word, rest, sym (tail_is j) ∙ is))
+
+      tail_live : (m : ℕ) → Live (drop k x ++ [ c ]) m → Live (x ++ [ c ]) (k + m)
+      tail_live m (short, in_trie, unwon) =
+          (omega only (short, tail_long, length-append x [ c ]),
+            subst InTrie (tail_is m) in_trie, λ stopped. unwon (stopped_tail m stopped))
+
+      from_tail : (words : List (List ℕ)) (t : ℕ) → Leads words 0 (drop k x ++ [ c ]) t
+          → Leads words a (x ++ [ c ]) t
+      from_tail words t (inl (dead, none_live)) =
+          inl
+            (dead, λ j late alive.
+              let cases : (k ≤ j) ⊎ (j < k) = omega in
+              elim cases [
+                | inl behind ↦
+                    none_live (j - k) omega
+                      (live_tail (j - k) (subst (Live (x ++ [ c ])) (omega only (behind)) alive))
+                | inr early ↦ first j late early (live_before x c j (omega only (early, live.0)) alive)
+              ])
+      from_tail words t (inr (m, _, alive, before, is_state, word)) =
+          inr
+            (k + m, omega only (from), tail_live m alive,
+              (λ j late early other.
+                let cases : (k ≤ j) ⊎ (j < k) = omega in
+                elim cases [
+                  | inl behind ↦
+                      before (j - k) omega (omega only (behind, early))
+                        (live_tail (j - k) (subst (Live (x ++ [ c ])) (omega only (behind)) other))
+                  | inr front ↦ first j late front (live_before x c j (omega only (front, live.0)) other)
+                ]),
+              is_state, word ∙ ap some (tail_is m))
+
+    -- The step: `t` is what the row of `s` has for the byte `c`.
+    pub carry : (words : List (List ℕ)) (a : ℕ) (x : List ℕ) (s c t : ℕ)
+        → a ≤ length x
+        → ((j : ℕ) → j < a → stops → IsWord (drop j x ++ [ c ]) → ⊥)
+        → (s ≡ 0 → t ≡ 0)
+        → ((w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → Leads words 0 (w ++ [ c ]) t)
+        → Leads words a x s
+        → Leads words a (x ++ [ c ]) t
+    carry words a x s c t short _ dead _ (inl (is_dead, none_live)) =
+        inl
+          (dead is_dead, λ j late alive.
+            let cases : (j ≤ length x) ⊎ (length x < j) = omega in
+            elim cases [
+              | inl front ↦ none_live j late (live_before x c j front alive)
+              | inr behind ↦
+                  none_live (length x) short
+                    (omega, subst InTrie (sym (drop-length x)) trie_empty,
+                      λ stopped. alive.2
+                        (stopped_later (x ++ [ c ]) (length x) j (omega only (behind))
+                            (stopped_on x c (length x) omega stopped)))
+            ])
+    carry words a x s c t _ quiet _ row (inr (k, from, live, first, is_state, word)) =
+        from_tail x c a k from live first quiet words t (row (drop k x) is_state word)

@@ -1,0 +1,114 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The automaton. It reads one symbol after the other, and goes from state to state.
+
+ghost { from native.List use get_elem? as at, set };
+
+use crate::MatchKind;
+use crate::trie::Trie;
+
+/// The states are those of the trie. Each stands for the longest end of the text that a pattern may go on from.
+#[derive(Drop)]
+pub(crate) struct Machine {
+    /// A row for each state, which has the next state for each symbol.
+    pub(crate) table: Vec<u32>,
+    /// The pattern that wins among those that end at the state, plus 1, or 0 if there is none.
+    pub(crate) out: Vec<u32>,
+    /// The state for the next longest end of the text.
+    pub(crate) fail: Vec<u32>,
+}
+
+/// The states except 0, those with shorter words first.
+fn by_depth(depth: &[u32]) -> Vec<u64>
+    requires { length depth.now < 2 ^ 32 }
+    ensures { specs.automaton.IsOrder depth.now result }
+{
+    let mut order = Vec::new();
+    let mut s = 1;
+    while s < depth.len() {
+        order.push(depth[s] as u64 * 0x1_0000_0000 + s as u64);
+        s += 1;
+    }
+    order.sort_unstable();
+    order
+}
+
+impl Machine {
+    /// The automaton for a trie.
+    pub(crate) fn new(trie: &Trie, stride: usize, kind: MatchKind) -> Machine
+        requires {
+            (patterns words : List (List ℕ))
+            × specs.automaton.Files kind patterns stride (length patterns) [] words trie.now.table trie.now.own
+              trie.now.homes
+            × specs.automaton.Deep words trie.now.depth
+        }
+        requires room { (length trie.now.own * stride < 2 ^ 32) × (0 < stride) }
+        ensures {
+            (patterns words : List (List ℕ))
+            → specs.automaton.Files kind patterns stride (length patterns) [] words trie.now.table trie.now.own
+              trie.now.homes
+            → specs.automaton.Deep words trie.now.depth
+            → specs.automaton.IsMachine kind patterns words stride result
+        }
+    {
+        let states = trie.own.len();
+        let stops = match kind {
+            MatchKind::Standard => false,
+            MatchKind::LeftmostFirst => true,
+            MatchKind::LeftmostLongest => true,
+        };
+        // If the empty word is a pattern that stops the search, then nothing starts later.
+        let first = if stops && trie.own[1] != 0 { 0 } else { 1 };
+        let mut machine = Machine { table: Vec::new(), out: Vec::new(), fail: Vec::new() };
+        machine.table.resize_with_copies(states * stride, 0);
+        machine.out.resize_with_copies(states, 0);
+        machine.fail.resize_with_copies(states, 0);
+        let order = by_depth(&trie.depth);
+        let mut at = 0;
+        'states: while at < order.len() {
+            machine.finish(trie, stride, stops, first, (order[at] % 0x1_0000_0000) as usize);
+            at += 1;
+        }
+        machine
+    }
+
+    /// Fills in the row of `s`, its match, and where its children go on. The states with shorter words have theirs.
+    fn finish(&mut self, trie: &Trie, stride: usize, stops: bool, first: u32, s: usize)
+        requires { (s < length trie.now.own) × (length trie.now.own * stride < 2 ^ 32) }
+        requires trie { length trie.now.table ≡ length trie.now.own * stride }
+        requires sizes {
+            (length self.old.table ≡ length trie.now.own * stride) × (length self.old.out ≡ length trie.now.own)
+            × (length self.old.fail ≡ length trie.now.own)
+        }
+        requires fail { (f : ℕ) → at self.old.fail s ≡ Some f → f < length trie.now.own }
+        requires children {
+            (c t : ℕ) → c < stride → at trie.now.table (s * stride + c) ≡ Some t → t < length trie.now.own
+        }
+        ensures {
+            (f : ℕ) → at self.old.fail s ≡ Some f
+            → specs.automaton.RowUpTo stops stride first s f stride trie.now
+              (record self.old { out = self.new.out }) self.new
+        }
+        ensures out {
+            (o f g : ℕ) → at trie.now.own s ≡ Some o → at self.old.fail s ≡ Some f → at self.old.out f ≡ Some g
+            → (v : ℕ) × (self.new.out ≡ set self.old.out s v) × (((o ≢ 0) × (v ≡ o)) ⊎ ((o ≡ 0) × (v ≡ g)))
+        }
+    {
+        let f = self.fail[s] as usize;
+        let own = trie.own[s];
+        self.out[s] = if own != 0 { own } else { self.out[f] };
+        let mut c = 0;
+        'row: while c < stride {
+            let child = trie.table[s * stride + c];
+            let next = if s == 1 { first } else { self.table[f * stride + c] };
+            if child == 0 {
+                self.table[s * stride + c] = next;
+            } else {
+                self.table[s * stride + c] = child;
+                self.fail[child as usize] = if stops && trie.own[child as usize] != 0 { 0 } else { next };
+            }
+            c += 1;
+        }
+    }
+}

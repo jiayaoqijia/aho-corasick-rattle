@@ -1,0 +1,174 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The function of `follow.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Following {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.crate.proofs.Rows use seen, wrote, zeroed
+from Rattle.aho_corasick.specs.Automaton use FirstFrom, Follower
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, same_or_not
+from native.List use get_elem?, length, length-replicate, length-set, replicate, set
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (homes fail out : List ℕ) where
+  -- The patterns from `left` on have been done.
+  abbrev Done : (after same : List ℕ) (left : ℕ) → Type 0
+  Done after same left =
+      (left ≤ length homes) × (length after ≡ length homes) × (length same ≡ length out)
+      × ((p h o : ℕ) → left ≤ p → get_elem? homes p ≡ some h → get_elem? after p ≡ some o
+        → Follower homes fail out p h o)
+      × ((h v : ℕ) → get_elem? same h ≡ some v → FirstFrom homes left h v)
+
+  is_zero : (h v : ℕ) → get_elem? (replicate (length out) 0) h ≡ some v → v ≡ 0
+  is_zero h v is =
+      let inside : h < length out =
+          omega only (at_bound (replicate (length out) 0) h is, length-replicate {A = ℕ} (length out) 0) in
+      same_some (sym is ∙ at_replicate (length out) h 0 inside)
+
+  none_done : (after same : List ℕ) (left : ℕ) → left ≡ length homes → after ≡ replicate (length homes) 0
+      → same ≡ replicate (length out) 0 → Done after same left
+  none_done after same left all after_is same_is =
+      (omega only (all), ap length after_is ∙ length-replicate (length homes) 0,
+        ap length same_is ∙ length-replicate (length out) 0,
+        λ p h o late home _. absurd (omega only (late, at_bound homes p home, all)),
+        λ h v is.
+          inl
+            (is_zero h v (seen h same_is is),
+              λ q late home. omega only (late, at_bound homes q home, all)))
+
+  mod _ (after same : List ℕ) (left : ℕ) (some_left : 0 < left) (done : Done after same left) (h next o : ℕ)
+      (home : get_elem? homes (left - 1) ≡ some h) (next_is : get_elem? same h ≡ some next)
+      (way : ((next ≢ 0) × (o ≡ next))
+        ⊎ ((next ≡ 0)
+          × (((h ≡ 1) × (o ≡ 0)) ⊎ ((h ≢ 1) × (f : ℕ) × (get_elem? fail h ≡ some f) × (get_elem? out f ≡ some o)))))
+              where
+    this_one : Follower homes fail out (left - 1) h o
+    this_one =
+        elim way [
+          | inl (some_next, is) ↦
+              elim (done.4 h next next_is) [
+                | inl (none_there, _) ↦ absurd (some_next none_there)
+                | inr (r, next_at, late, home_r, none_between) ↦
+                    inl
+                      (r, is ∙ next_at, omega only (late, some_left), home_r,
+                        λ q from to. none_between q (omega only (from)) to)
+              ]
+          | inr (no_next, rest) ↦
+              elim (done.4 h next next_is) [
+                | inl (_, none_later) ↦ inr (λ q later. none_later q (omega only (later)), rest)
+                | inr (_, next_at, _, _, _) ↦ absurd (omega only (no_next, next_at))
+              ]
+        ]
+
+    firsts : (k v : ℕ) → get_elem? (set same h left) k ≡ some v → FirstFrom homes (left - 1) k v
+    firsts k v is =
+        elim (same_or_not k h) [
+          | inl there ↦
+              inr
+                (left - 1,
+                  same_some
+                    (sym is ∙ ap (get_elem? (set same h left)) there
+                        ∙ at_set_same same h left (at_bound same h next_is))
+                    ∙ omega only (some_left),
+                  omega, home ∙ ap some (sym there), λ q from to. absurd (omega only (from, to)))
+          | inr elsewhere ↦
+              elim (done.4 k v (sym (at_set_other same h k left elsewhere) ∙ is)) [
+                | inl (none_there, none_later) ↦
+                    inl (none_there, λ q late there. here_or_later q late k elsewhere there (none_later q))
+                | inr (r, v_is, late, home_r, none_between) ↦
+                    inr
+                      (r, v_is, omega only (late), home_r,
+                        λ q from to there. here_or_later q from k elsewhere there (λ after. none_between q after to))
+              ]
+        ]
+      where
+        here_or_later : (q : ℕ) → left - 1 ≤ q → (k : ℕ) → k ≢ h → get_elem? homes q ≡ some k
+            → (left ≤ q → get_elem? homes q ≢ some k) → ⊥
+        here_or_later q late k elsewhere there later =
+            let cases : (q ≡ left - 1) ⊎ (left ≤ q) = omega only (late, some_left) in
+            elim cases [
+              | inl same ↦ elsewhere (same_some (sym there ∙ ap (get_elem? homes) same ∙ home))
+              | inr after ↦ later after there
+            ]
+
+    one_done : Done (set after (left - 1) o) (set same h left) (left - 1)
+    one_done =
+        (omega only (done.0), length-set after (left - 1) o ∙ done.1, length-set same h left ∙ done.2,
+          λ p k v late home_p is.
+            elim (same_or_not p (left - 1)) [
+              | inl here ↦
+                  let home_is : h ≡ k = same_some (sym home ∙ ap (get_elem? homes) (sym here) ∙ home_p) in
+                  let value_is : o ≡ v =
+                      same_some
+                        (sym
+                          (ap (get_elem? (set after (left - 1) o)) here
+                            ∙ at_set_same after (left - 1) o (omega only (done.0, done.1, some_left)))
+                          ∙ is) in
+                  subst (λ it. Follower homes fail out p it v) home_is
+                    (subst (λ it. Follower homes fail out p h it) value_is
+                      (subst (λ it. Follower homes fail out it h o) (sym here) this_one))
+              | inr later ↦
+                  done.3 p k v (omega only (late, later)) home_p
+                    (sym (at_set_other after (left - 1) p o later) ∙ is)
+            ],
+          firsts)
+
+pub follow-followers-follow-init : needs.follow-followers-follow-init-goal
+follow-followers-follow-init known =
+    none_done known.args.homes.now known.args.fail.now known.args.out.now known.borrow-resize_with_copies.new
+      known.borrow-resize_with_copies-2.new known.len-left.result known.len-left.ensures.value
+      (zeroed known.len.result known.new-after.result known.borrow-resize_with_copies.new known.new-after.ensures.value
+        known.resize_with_copies.ensures.value
+        ∙ ap (λ it. replicate it 0) known.len.ensures.value)
+      (zeroed known.len-2.result known.new-same.result known.borrow-resize_with_copies-2.new
+          known.new-same.ensures.value
+        known.resize_with_copies-2.ensures.value
+        ∙ ap (λ it. replicate it 0) known.len-2.ensures.value)
+
+pub follow-followers-follow-preserved : needs.follow-followers-follow-preserved-goal
+follow-followers-follow-preserved known =
+    let homes = known.args.homes.now in
+    let fail = known.args.fail.now in
+    let out = known.args.out.now in
+    let h = known.element-homes.value in
+    let next = known.element-value.value in
+    let o = known.if-next-ne0.value in
+    let home_is : known.home.result ≡ h = known.home.is in
+    let after_is : known.borrow-deref_mut.new ≡ set known.follow.after (known.follow.left - 1) o =
+        wrote (known.follow.left - 1) o known.deref_mut.ensures.before known.deref_mut.ensures.after known.end-value in
+    let same_is : known.borrow-deref_mut-2.new ≡ set known.follow.same h known.follow.left =
+        wrote known.home.result known.follow.left known.deref_mut-2.ensures.before known.deref_mut-2.ensures.after
+          known.end-value-2
+          ∙ ap (λ it. set known.follow.same it known.follow.left) home_is in
+    let next_is : get_elem? known.follow.same h ≡ some next =
+        ap (get_elem? known.follow.same) (sym home_is)
+          ∙ seen known.home.result known.deref-next.ensures.value known.element-value.is in
+    subst (λ it. Done homes fail out known.borrow-deref_mut.new known.borrow-deref_mut-2.new it) (sym known.left.is)
+      (subst (λ it. Done homes fail out it known.borrow-deref_mut-2.new (known.follow.left - 1)) (sym after_is)
+        (subst
+          (λ it. Done homes fail out (set known.follow.after (known.follow.left - 1) o) it (known.follow.left - 1))
+          (sym same_is)
+          (one_done homes fail out known.follow.after known.follow.same known.follow.left known.follow-test.is
+            known.follow.invariant h next o known.element-homes.is next_is
+            (elim known.if-next-ne0.branch [
+              | inl way ↦ inl (way.if-next-ne0.is, way.value-is)
+              | inr way ↦
+                  inr
+                    (way.if-next-ne0.is,
+                      elim way.if-home-eq1.branch [
+                        | inl root ↦ inl (sym home_is ∙ root.if-home-eq1.is, way.value-is ∙ root.value-is)
+                        | inr other ↦
+                            inr
+                              (λ is. other.if-home-eq1.is (home_is ∙ is), other.element-fail.value,
+                                ap (get_elem? fail) (sym home_is) ∙ other.element-fail.is,
+                                other.element-out.is ∙ ap some (sym (way.value-is ∙ other.value-is)))
+                      ])
+            ]))))

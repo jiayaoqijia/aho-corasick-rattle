@@ -1,0 +1,37 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A search for many patterns at once.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod builder;
+mod classes;
+mod follow;
+mod found;
+mod input;
+mod iter;
+mod machine;
+mod prefilter;
+mod replace;
+mod search;
+mod trie;
+
+pub use builder::{AhoCorasickBuilder, BuildError};
+pub use found::{Match, PatternID, Span};
+pub use input::{Anchored, Input};
+pub use iter::{FindIter, FindOverlappingIter};
+pub use search::AhoCorasick;
+
+/// Which match wins if there are several.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MatchKind {
+    /// The one that ends first, and of those the longest.
+    #[default]
+    Standard,
+    /// The one that starts first, and of those the pattern that was given first.
+    LeftmostFirst,
+    /// The one that starts first, and of those the longest.
+    LeftmostLongest,
+}

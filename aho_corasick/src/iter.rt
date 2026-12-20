@@ -1,0 +1,189 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The iterators over matches.
+
+use crate::prefilter::Starts;
+use crate::search::LOOK;
+use crate::{AhoCorasick, Input, Match};
+use std::cell::Seen;
+use std::iter::FusedIterator;
+use std::marker::Model;
+
+/// The matches that don't overlap. A contract sees the searcher, where the next search looks, and where the last match
+/// ended.
+#[derive(Drop)]
+pub struct FindIter<'a, 'h> {
+    searcher: &'a AhoCorasick,
+    input: Input<'h>,
+    last: Option<usize>,
+}
+
+impl<'a, 'h> Model for FindIter<'a, 'h> {
+    ghost Value = { specs.Finding };
+    ghost FindIter = {
+        λ searcher input last. record { searcher = searcher.now; input = input; last = last }
+    };
+}
+
+impl<'a, 'h> FindIter<'a, 'h> {
+    #[inline]
+    pub(crate) fn of(searcher: &'a AhoCorasick, input: Input<'h>) -> FindIter<'a, 'h>
+        ensures { result ≡ record { searcher = searcher.now; input = input; last = None } }
+    {
+        FindIter { searcher, input, last: None }
+    }
+}
+
+impl<'a, 'h> Iterator for FindIter<'a, 'h> {
+    type Item = Match;
+
+    ghost next_gives = { specs.iter.Lifted specs.Steps };
+    ghost remaining = { specs.remaining };
+
+    fn next(&mut self) -> Option<Match> {
+        let mut found = match self.searcher.find_in(self.input) {
+            Some(found) => found,
+            None => return None,
+        };
+        let again = match self.last {
+            Some(last) => found.is_empty() && found.end() == last,
+            None => false,
+        };
+        if again {
+            let start = self.input.start();
+            if start == self.input.end() {
+                return None;
+            }
+            let later = self.input.starting_at(start + 1);
+            found = match self.searcher.find_in(later) {
+                Some(found) => found,
+                None => return None,
+            };
+        }
+        self.input = self.input.starting_at(found.end());
+        self.last = Some(found.end());
+        Some(found)
+    }
+}
+
+impl<'a, 'h> FusedIterator for FindIter<'a, 'h> {}
+
+/// All matches, also those that overlap. A contract sees the searcher, where it looks, and the last match.
+#[derive(Drop)]
+pub struct FindOverlappingIter<'a, 'h> {
+    classes: &'a [u16; 256],
+    shift: u32,
+    table: &'a [u32],
+    out: &'a [u32],
+    lens: &'a [u32],
+    after: &'a [u32],
+    input: Input<'h>,
+    row: usize,
+    at: usize,
+    /// The pattern of the next match, plus 1, if one is left that ends at `at`, and else 0.
+    next: u32,
+    starts: Option<&'a Starts>,
+    /// No text is skipped before this place.
+    pause: usize,
+    ignores_case: bool,
+    patterns: Seen<Vec<Vec<u8>>>,
+    last: Seen<Option<Match>>,
+
+    ghost unanchored: { (shift < 32) × (input.is_anchored ≡ false) },
+    ghost same: { (it : _) → starts ≡ Some it → it.now ≡ (ignores_case, patterns.1) },
+    ghost walk: {
+        specs.walking.IsWalk ignores_case patterns.1 classes.now input.haystack input.start input.end (2 ^ shift)
+          table.now out.now lens.now after.now row at next last.1
+    },
+}
+
+impl<'a, 'h> Model for FindOverlappingIter<'a, 'h> {
+    ghost Value = { specs.FindingAll };
+    ghost FindOverlappingIter = {
+        λ classes shift table out lens after input row at next starts pause ignores_case patterns last.
+          record {
+            searcher = record { kind = types.Standard; ignores_case = ignores_case; patterns = patterns.1 };
+            input = input;
+            last = last.1
+          }
+    };
+}
+
+impl<'a, 'h> FindOverlappingIter<'a, 'h> {
+    pub(crate) fn of(searcher: &'a AhoCorasick, input: Input<'h>) -> FindOverlappingIter<'a, 'h>
+        requires { (searcher.now.kind ≡ types.Standard) × (input.is_anchored ≡ false) }
+        ensures { result ≡ record { searcher = searcher.now; input = input; last = None } }
+    {
+        let out: &[u32] = &searcher.out;
+        // The proofs take from this call that the text is a list of bytes. It costs nothing.
+        let _ = input.haystack();
+        let at = input.start();
+        // If the start is past the end, then there is nothing to find.
+        let next = if at > input.end() { 0 } else { out[1] };
+        let root = 1u32 << searcher.shift;
+        let none: Option<Match> = None;
+        FindOverlappingIter {
+            classes: &searcher.classes,
+            shift: searcher.shift,
+            table: &searcher.table,
+            out,
+            lens: &searcher.lens,
+            after: &searcher.after,
+            input,
+            row: root as usize,
+            at,
+            next,
+            starts: searcher.starts.as_ref(),
+            pause: 0,
+            ignores_case: searcher.ignores_case,
+            patterns: searcher.patterns.clone(),
+            last: Seen::of(&none),
+        }
+    }
+}
+
+impl<'a, 'h> Iterator for FindOverlappingIter<'a, 'h> {
+    type Item = Match;
+
+    ghost next_gives = { specs.iter.Lifted specs.OverlappingSteps };
+    ghost remaining = { specs.all_remaining };
+
+    fn next(&mut self) -> Option<Match> {
+        let haystack = self.input.haystack();
+        let end = self.input.end();
+        let mut row = self.row;
+        let mut at = self.at;
+        let mut next = self.next;
+        let mut pause = self.pause;
+        let root = 1u32 << self.shift;
+        'walk: while next == 0 && at < end {
+            let mut entry = self.table[row + self.classes[haystack[at] as usize] as usize];
+            at += 1;
+            if entry >= LOOK {
+                entry -= LOOK;
+                next = self.out[(entry >> self.shift) as usize];
+                if next == 0 && entry == root {
+                    if let Some(starts) = self.starts {
+                        at = starts.skip(haystack, at, end, &mut pause);
+                    }
+                }
+            }
+            row = entry as usize;
+        }
+        self.row = row;
+        self.at = at;
+        self.next = next;
+        self.pause = pause;
+        if next == 0 {
+            return None;
+        }
+        let pattern = next - 1;
+        let found = Match::of(pattern, at - self.lens[pattern as usize] as usize, at);
+        self.next = self.after[pattern as usize];
+        self.last = Seen::of(&Some(found));
+        Some(found)
+    }
+}
+
+impl<'a, 'h> FusedIterator for FindOverlappingIter<'a, 'h> {}

@@ -1,0 +1,195 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The classes of the bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.specs use fold
+from Rattle.aho_corasick.specs.Automaton use Sorts, class
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some, same_or_not
+from native.List use get_elem?, get_or, length, length-replicate, length-set, replicate, set
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use some, some-ne-none
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- The bytes of the first `n` patterns are marked.
+abbrev pub Marked : Bool → List (List ℕ) → (n : ℕ) → (used : List Bool) → Type 0
+Marked ignores_case patterns n used =
+    (p : ℕ) (pattern : List ℕ) → p < n → get_elem? patterns p ≡ some pattern
+    → (j b : ℕ) → get_elem? pattern j ≡ some b → get_elem? used (fold ignores_case b) ≡ some true
+
+-- Each marked byte below `n` has a number of its own, from 1 to `next`.
+pub record Numbered (used : List Bool) (n next : ℕ) (numbers : List ℕ) : Type 0 where
+  pub long : length numbers ≡ 256
+  pub low : (1 ≤ next) × (next ≤ n + 1)
+  pub below : (j number : ℕ) → get_elem? numbers j ≡ some number → (number < next) × (number ≢ 0 → j < n)
+  pub apart : (i j number : ℕ) → number ≢ 0 → get_elem? numbers i ≡ some number → get_elem? numbers j ≡ some number
+      → i ≡ j
+  pub each : (j : ℕ) → j < n → get_elem? used j ≡ some true → get_elem? numbers j ≢ some 0
+
+pub or_at : (list : List ℕ) (i : ℕ) {x : ℕ} → get_elem? list i ≡ some x → get_or list i 0 ≡ x
+or_at [] _ is = absurd (some-ne-none _ (sym is))
+or_at (_ ∷ _) zero is = same_some is
+or_at (_ ∷ list) (suc i) is = or_at list i is
+
+-- ---- Marking
+
+pub mark_more : (ignores_case : Bool) (patterns : List (List ℕ)) (n i b : ℕ) (pattern : List ℕ) (used : List Bool)
+    → fold ignores_case b < length used → get_elem? pattern i ≡ some b
+    → Marked ignores_case patterns n used × ((j a : ℕ) → j < i → get_elem? pattern j ≡ some a
+      → get_elem? used (fold ignores_case a) ≡ some true)
+    → Marked ignores_case patterns n (set used (fold ignores_case b) true)
+      × ((j a : ℕ) → j < i + 1 → get_elem? pattern j ≡ some a
+        → get_elem? (set used (fold ignores_case b) true) (fold ignores_case a) ≡ some true)
+mark_more ignores_case patterns n i b pattern used inside here (before, so_far) =
+    ((λ p q less there j a at_j. keep (fold ignores_case a) (before p q less there j a at_j)),
+      λ j a less at_j.
+        elim (same_or_not j i) [
+          | inl same ↦
+              let is_b : a ≡ b = same_some (sym at_j ∙ ap (get_elem? pattern) same ∙ here) in
+              ap (λ it. get_elem? (set used (fold ignores_case b) true) (fold ignores_case it)) is_b
+              ∙ at_set_same used (fold ignores_case b) true inside
+          | inr other ↦ keep (fold ignores_case a) (so_far j a (omega only (less, other)) at_j)
+        ])
+  where
+    keep : (k : ℕ) → get_elem? used k ≡ some true → get_elem? (set used (fold ignores_case b) true) k ≡ some true
+    keep k was =
+        elim (same_or_not k (fold ignores_case b)) [
+          | inl same ↦
+              ap (get_elem? (set used (fold ignores_case b) true)) same
+              ∙ at_set_same used (fold ignores_case b) true inside
+          | inr other ↦ at_set_other used (fold ignores_case b) k true other ∙ was
+        ]
+
+pub mark_next : (ignores_case : Bool) (patterns : List (List ℕ)) (n m i : ℕ) (pattern : List ℕ) (used : List Bool)
+    → get_elem? patterns n ≡ some pattern → length pattern ≤ i → m ≡ n + 1
+    → Marked ignores_case patterns n used × ((j a : ℕ) → j < i → get_elem? pattern j ≡ some a
+      → get_elem? used (fold ignores_case a) ≡ some true)
+    → Marked ignores_case patterns m used
+mark_next ignores_case patterns n m i pattern used here all next (before, so_far) p q less there j a at_j =
+    elim (same_or_not p n) [
+      | inl same ↦
+          let is_this : q ≡ pattern = same_some (sym there ∙ ap (get_elem? patterns) same ∙ here) in
+          let in_this : get_elem? pattern j ≡ some a = ap (λ it. get_elem? it j) (sym is_this) ∙ at_j in
+          so_far j a (omega only (at_bound pattern j in_this, all)) in_this
+      | inr other ↦ before p q (omega only (less, next, other)) there j a at_j
+    ]
+
+-- ---- Numbering
+
+pub no_numbers : (used : List Bool) → Numbered used 0 1 (replicate 256 0)
+no_numbers used =
+    let zeros : (j number : ℕ) → get_elem? (replicate 256 0) j ≡ some number → number ≡ 0 =
+        λ j number there.
+          same_some
+            (sym there
+              ∙ at_replicate 256 j 0
+                  (omega only (at_bound (replicate 256 0) j there, length-replicate {A = ℕ} 256 0))) in
+    record {
+      long = length-replicate {A = ℕ} 256 0;
+      low = (omega, omega);
+      below = λ j number there.
+          (omega only (zeros j number there), λ some_number. absurd (some_number (zeros j number there)));
+      apart = λ i j number some_number there _. absurd (some_number (zeros i number there));
+      each = λ j less _ _. absurd (omega only (less));
+    }
+
+pub number_one : (used : List Bool) (n next : ℕ) (numbers : List ℕ) → n < 256 → Numbered used n next numbers
+    → Numbered used (n + 1) (next + 1) (set numbers n next)
+number_one used n next numbers inside old =
+    let here : get_elem? (set numbers n next) n ≡ some next =
+        at_set_same numbers n next (omega only (inside, old.long)) in
+    let others : (j : ℕ) → j ≢ n → get_elem? (set numbers n next) j ≡ get_elem? numbers j =
+        λ j other. at_set_other numbers n j next other in
+    record {
+      long = length-set numbers n next ∙ old.long;
+      low = (omega, omega only (old.low.1));
+      below = λ j number there.
+        elim (same_or_not j n) [
+          | inl same ↦
+              let is : number ≡ next = same_some (sym there ∙ ap (get_elem? (set numbers n next)) same ∙ here) in
+              (omega only (is), λ _. omega only (same))
+          | inr other ↦
+              let (less, early) = old.below j number (sym (others j other) ∙ there) in
+              (omega only (less), λ some_number. omega only (early some_number))
+        ];
+      apart = λ i j number some_number at_i at_j.
+        elim (same_or_not i n) [
+          | inl i_is ↦ elim (same_or_not j n) [
+            | inl j_is ↦ i_is ∙ sym j_is
+            | inr j_not ↦
+                let is : number ≡ next = same_some (sym at_i ∙ ap (get_elem? (set numbers n next)) i_is ∙ here) in
+                absurd (omega only (is, (old.below j number (sym (others j j_not) ∙ at_j)).0))
+          ]
+          | inr i_not ↦ elim (same_or_not j n) [
+            | inl j_is ↦
+                let is : number ≡ next = same_some (sym at_j ∙ ap (get_elem? (set numbers n next)) j_is ∙ here) in
+                absurd (omega only (is, (old.below i number (sym (others i i_not) ∙ at_i)).0))
+            | inr j_not ↦ old.apart i j number some_number (sym (others i i_not) ∙ at_i) (sym (others j j_not) ∙ at_j)
+          ]
+        ];
+      each = λ j less marked zero_there.
+        elim (same_or_not j n) [
+          | inl same ↦
+              let is : 0 ≡ next = same_some (sym zero_there ∙ ap (get_elem? (set numbers n next)) same ∙ here) in
+              absurd (omega only (is, old.low.0))
+          | inr other ↦ old.each j (omega only (less, other)) marked (sym (others j other) ∙ zero_there)
+        ];
+    }
+
+pub number_none : (used : List Bool) (n next : ℕ) (numbers : List ℕ) → get_elem? used n ≡ some false
+    → Numbered used n next numbers
+    → Numbered used (n + 1) next numbers
+number_none used n next numbers unmarked old =
+    record {
+      long = old.long;
+      low = (old.low.0, omega only (old.low.1));
+      below = λ j number there.
+        let (less, early) = old.below j number there in
+        (less, λ some_number. omega only (early some_number));
+      apart = old.apart;
+      each = λ j less marked.
+        elim (same_or_not j n) [
+          | inl same ↦
+              absurd (false≢true (same_some (sym unmarked ∙ ap (get_elem? used) (sym same) ∙ marked)))
+          | inr other ↦ old.each j (omega only (less, other)) marked
+        ];
+    }
+
+-- ---- What the classes do
+
+folds_up : (ignores_case : Bool) (b : ℕ) → b ≤ fold ignores_case b
+folds_up false b = omega
+folds_up true b = grind_qf
+
+mod _ (ignores_case : Bool) (patterns : List (List ℕ)) (used : List Bool) (next : ℕ) (numbers classes : List ℕ)
+    (long : length used ≡ 256)
+    (marked : Marked ignores_case patterns (length patterns) used) (numbered : Numbered used 256 next numbers)
+    (filled : (j : ℕ) → j < 256 → get_elem? classes j ≡ get_elem? numbers (fold ignores_case j))
+    (fold_small : (j : ℕ) → j < 256 → fold ignores_case j < 256) where
+  has_class : (a : ℕ) → a < 256 → get_elem? numbers (fold ignores_case a) ≡ some (class classes a)
+  has_class a small =
+      let (x, there) = has_some numbers (fold ignores_case a) (omega only (fold_small a small, numbered.long)) in
+      there ∙ ap some (sym (or_at classes a (filled a small ∙ there)))
+
+  pub classes_sort : Sorts (fold ignores_case) classes patterns
+  classes_sort p pattern word i b there a small =
+      let mark : get_elem? used (fold ignores_case b) ≡ some true =
+          marked p pattern (at_bound patterns p word) word i b there in
+      let b_small : b < 256 =
+          omega only (folds_up ignores_case b, at_bound used (fold ignores_case b) mark, long) in
+      let is_a = has_class a small in
+      let is_b = has_class b b_small in
+      ((λ same.
+        numbered.apart (fold ignores_case a) (fold ignores_case b) (class classes a)
+          (λ none_there.
+            numbered.each (fold ignores_case b) (fold_small b b_small) mark (is_b ∙ ap some (sym same ∙ none_there)))
+          is_a (is_b ∙ ap some (sym same))),
+        λ same. same_some (sym is_a ∙ ap (get_elem? numbers) same ∙ is_b))
+
+  pub classes_small : (byte : ℕ) → byte < 256 → class classes byte < next
+  classes_small byte small = (numbered.below (fold ignores_case byte) (class classes byte) (has_class byte small)).0

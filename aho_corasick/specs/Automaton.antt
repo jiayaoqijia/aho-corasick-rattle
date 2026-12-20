@@ -1,0 +1,291 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The automaton inside. Nothing here is about what a search promises, and no caller of the crate has to read it.
+--
+-- The automaton reads symbols. A symbol stands for all bytes that count as the same, or that are in no pattern.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard, machine-Machine, trie-Trie
+from RattleGenerated.Prelude use ⊤
+from native.List use drop, get_elem?, get_or, length, take
+from std.Bool use Bool, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- ---- Symbols
+
+abbrev pub class : (classes : List ℕ) → ℕ → ℕ
+class classes byte = get_or classes byte 0
+
+abbrev pub symbols : (classes : List ℕ) → List ℕ → List ℕ
+symbols classes text = map (class classes) text
+
+-- Two bytes have the same class if they count as the same, at least where one of them is in a pattern.
+abbrev pub Sorts : (fold : ℕ → ℕ) → (classes : List ℕ) → (patterns : List (List ℕ)) → Type 0
+Sorts fold classes patterns =
+    (p : ℕ) (pattern : List ℕ) → get_elem? patterns p ≡ some pattern → (i b : ℕ) → get_elem? pattern i ≡ some b
+    → (a : ℕ) → a < 256
+    → (class classes a ≡ class classes b → fold a ≡ fold b)
+      × (fold a ≡ fold b → class classes a ≡ class classes b)
+
+-- ---- Patterns that can win
+
+-- `q` is an earlier pattern that `p` starts with, and goes on after.
+abbrev pub Hides : List (List ℕ) → (q p : ℕ) → Type 0
+Hides patterns q p =
+    (w : List ℕ) × (c : ℕ) × (rest : List ℕ) × (get_elem? patterns q ≡ some w)
+    × (get_elem? patterns p ≡ some (w ++ (c ∷ rest)))
+
+-- LeftmostFirst never gives a pattern that an earlier one hides.
+abbrev pub Kept : MatchKind → List (List ℕ) → ℕ → Type 0
+Kept LeftmostFirst patterns p = (q : ℕ) → q < p → Hides patterns q p → ⊥
+Kept Standard _ _ = ⊤
+Kept LeftmostLongest _ _ = ⊤
+
+-- One of the first `n` patterns, if it's kept.
+abbrev pub IsWordBelow : MatchKind → List (List ℕ) → (n : ℕ) → List ℕ → Type 0
+IsWordBelow kind patterns n w = (p : ℕ) × (p < n) × Kept kind patterns p × (get_elem? patterns p ≡ some w)
+
+abbrev pub IsWord : MatchKind → List (List ℕ) → List ℕ → Type 0
+IsWord kind patterns w = (p : ℕ) × Kept kind patterns p × (get_elem? patterns p ≡ some w)
+
+abbrev pub InTrie : MatchKind → List (List ℕ) → List ℕ → Type 0
+InTrie kind patterns v = (v ≡ []) ⊎ ((w : List ℕ) × IsWord kind patterns w × (rest : List ℕ) × (w ≡ v ++ rest))
+
+-- ---- Which starts of a match are still open
+
+mod _ (stops : Type 0) (InTrie IsWord : List ℕ → Type 0) where
+  -- An earlier start has won: a word begins there, and it has ended.
+  abbrev pub Stopped : (x : List ℕ) → ℕ → Type 0
+  Stopped x k = stops × (j : ℕ) × (j < k) × (w : List ℕ) × IsWord w × (rest : List ℕ) × (drop j x ≡ w ++ rest)
+
+  abbrev pub Live : (x : List ℕ) → ℕ → Type 0
+  Live x k = (k ≤ length x) × InTrie (drop k x) × (Stopped x k → ⊥)
+
+  -- The state `s` stands for the first live start from `a` on. It's 0 if there is none.
+  abbrev pub Leads : (words : List (List ℕ)) (a : ℕ) (x : List ℕ) (s : ℕ) → Type 0
+  Leads words a x s =
+      ((s ≡ 0) × ((j : ℕ) → a ≤ j → Live x j → ⊥))
+      ⊎ ((k : ℕ) × (a ≤ k) × Live x k × ((j : ℕ) → a ≤ j → j < k → Live x j → ⊥) × (s ≢ 0)
+        × (get_elem? words s ≡ some (drop k x)))
+
+-- With these two, the match that starts first wins, even if it ends later.
+abbrev pub Stops : MatchKind → Type 0
+Stops Standard = ⊥
+Stops LeftmostFirst = ⊤
+Stops LeftmostLongest = ⊤
+
+abbrev pub Won : MatchKind → List (List ℕ) → List ℕ → ℕ → Type 0
+Won kind patterns = Stopped (Stops kind) (InTrie kind patterns) (IsWord kind patterns)
+
+abbrev pub IsLive : MatchKind → List (List ℕ) → List ℕ → ℕ → Type 0
+IsLive kind patterns = Live (Stops kind) (InTrie kind patterns) (IsWord kind patterns)
+
+abbrev pub LeadsTo : MatchKind → List (List ℕ) → (words : List (List ℕ)) (a : ℕ) (x : List ℕ) (s : ℕ) → Type 0
+LeadsTo kind patterns = Leads (Stops kind) (InTrie kind patterns) (IsWord kind patterns)
+
+-- ---- What a state has. `words` has the word of each state, and the program doesn't store it.
+
+-- The first pattern that is just this word, plus 1. It is 0 if there is none.
+abbrev pub Own : MatchKind → List (List ℕ) → List ℕ → ℕ → Type 0
+Own kind patterns v zero = IsWord kind patterns v → ⊥
+Own kind patterns v (suc p) =
+    Kept kind patterns p × (get_elem? patterns p ≡ some v)
+    × ((q : ℕ) → q < p → get_elem? patterns q ≡ some v → ⊥)
+
+-- The pattern that wins among those that end there, plus 1.
+abbrev pub Out : MatchKind → List (List ℕ) → List ℕ → ℕ → Type 0
+Out kind patterns v zero =
+    (m : ℕ) → m ≤ length v → IsWord kind patterns (drop m v) → (Won kind patterns v m → ⊥) → ⊥
+Out kind patterns v (suc p) =
+    (m : ℕ) × (m ≤ length v) × Own kind patterns (drop m v) (suc p) × (Won kind patterns v m → ⊥)
+    × ((j : ℕ) → j < m → IsWord kind patterns (drop j v) → ⊥)
+
+abbrev pub Ends : MatchKind → List (List ℕ) → List (List ℕ) → (s o : ℕ) → Type 0
+Ends kind patterns words s o = (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → Out kind patterns w o
+
+-- From `s`, the symbol `c` leads to `t`.
+abbrev pub Turns : MatchKind → List (List ℕ) → List (List ℕ) → (s c t : ℕ) → Type 0
+Turns kind patterns words s c t =
+    (s ≡ 0 → t ≡ 0)
+    × ((w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → LeadsTo kind patterns words 0 (w ++ [ c ]) t)
+
+-- ---- The trie
+
+abbrev pub OwnBelow : MatchKind → List (List ℕ) → (n : ℕ) → List ℕ → ℕ → Type 0
+OwnBelow kind patterns n v zero = IsWordBelow kind patterns n v → ⊥
+OwnBelow kind patterns n v (suc p) = (p < n) × Own kind patterns v (suc p)
+
+-- The word begins a kept pattern below `n`, or it begins `extra`.
+abbrev pub Begins : MatchKind → List (List ℕ) → (n : ℕ) (extra : List ℕ) → List ℕ → Type 0
+Begins kind patterns n extra v =
+    ((w : List ℕ) × IsWordBelow kind patterns n w × (rest : List ℕ) × (w ≡ v ++ rest))
+    ⊎ ((rest : List ℕ) × (extra ≡ v ++ rest))
+
+abbrev pub as_symbols : (classes : List ℕ) → List (List ℕ) → List (List ℕ)
+as_symbols classes patterns = map (symbols classes) patterns
+
+-- State 0 is no word, and state 1 is the empty word. The trie has the first `n` patterns, as far as they are kept, and
+-- the path to `extra`. An entry of the table that is 0 means that there's no such child.
+pub record Files (kind : MatchKind) (patterns : List (List ℕ)) (stride n : ℕ) (extra : List ℕ) (words : List (List ℕ))
+    (table own homes : List ℕ) : Type 0 where
+  pub root : get_elem? words 1 ≡ some []
+  pub zeroth : get_elem? words 0 ≡ some []
+  pub own_long : length own ≡ length words
+  pub table_long : length table ≡ length words * stride
+  pub apart : (s t : ℕ) (w : List ℕ) → s ≢ 0 → t ≢ 0 → get_elem? words s ≡ some w → get_elem? words t ≡ some w → s ≡ t
+  pub known : (s : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → Begins kind patterns n extra w
+  pub child : (s c t : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → c < stride
+      → get_elem? table (s * stride + c) ≡ some t → t ≢ 0 → get_elem? words t ≡ some (w ++ [ c ])
+  pub parent : (t c : ℕ) (w : List ℕ) → t ≢ 0 → get_elem? words t ≡ some (w ++ [ c ])
+      → (s : ℕ) × (s ≢ 0) × (c < stride) × (get_elem? words s ≡ some w) × (get_elem? table (s * stride + c) ≡ some t)
+  pub owns : (s o : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → get_elem? own s ≡ some o
+      → OwnBelow kind patterns n w o
+  pub homes_long : length homes ≡ n
+  pub every : (p : ℕ) (w : List ℕ) → p < n → Kept kind patterns p → get_elem? patterns p ≡ some w
+      → (s : ℕ) × (get_elem? homes p ≡ some s) × (s ≢ 0) × (get_elem? words s ≡ some w)
+
+abbrev pub Deep : (words : List (List ℕ)) (depth : List ℕ) → Type 0
+Deep words depth =
+    (length depth ≡ length words)
+    × ((s : ℕ) (w : List ℕ) → get_elem? words s ≡ some w → get_elem? depth s ≡ some (length w))
+
+abbrev pub IsTrie : MatchKind → List (List ℕ) → (stride n : ℕ) → trie-Trie → Type 0
+IsTrie kind patterns stride n trie =
+    (words : List (List ℕ)) × Files kind patterns stride n [] words trie.table trie.own trie.homes
+    × Deep words trie.depth
+
+-- The state `s` has the word `extra`, up to which the trie has the next pattern.
+abbrev pub Reaches : MatchKind → List (List ℕ) → (stride n : ℕ) (extra : List ℕ) (s : ℕ) → trie-Trie → Type 0
+Reaches kind patterns stride n extra s trie =
+    (words : List (List ℕ)) × Files kind patterns stride n extra words trie.table trie.own trie.homes
+    × Deep words trie.depth × (get_elem? words s ≡ some extra) × (s ≢ 0)
+
+-- ---- The automaton
+
+-- The states without state 0, and those with shorter words come first. Each is in the low half of a number, and the
+-- length of its word in the high half.
+pub record IsOrder (depth order : List ℕ) : Type 0 where
+  pub only : (i key : ℕ) → get_elem? order i ≡ some key
+      → (s : ℕ) × (d : ℕ) × (key ≡ d * 2 ^ 32 + s) × (s ≢ 0) × (get_elem? depth s ≡ some d)
+  pub every : (s d : ℕ) → s ≢ 0 → get_elem? depth s ≡ some d
+      → (i : ℕ) × (get_elem? order i ≡ some (d * 2 ^ 32 + s))
+  pub sorted : (i j a b : ℕ) → i < j → get_elem? order i ≡ some a → get_elem? order j ≡ some b → a ≤ b
+
+-- What the state `s` has once the machine is finished up to it: its row, its match, and where its children go on.
+pub record Finished (kind : MatchKind) (patterns : List (List ℕ)) (words : List (List ℕ)) (stride : ℕ)
+    (machine : machine-Machine) (s : ℕ) : Type 0 where
+  pub row : (c t : ℕ) → c < stride → get_elem? machine.table (s * stride + c) ≡ some t
+      → Turns kind patterns words s c t × (t < length words)
+  pub ends : (o : ℕ) → get_elem? machine.out s ≡ some o → Ends kind patterns words s o
+  pub fails : (c t f : ℕ) (w : List ℕ) → t ≢ 0 → s ≢ 0 → get_elem? words s ≡ some w
+      → get_elem? words t ≡ some (w ++ [ c ]) → get_elem? machine.fail t ≡ some f
+      → LeadsTo kind patterns words 1 (w ++ [ c ]) f × (f < length words)
+
+pub record IsMachine (kind : MatchKind) (patterns : List (List ℕ)) (words : List (List ℕ)) (stride : ℕ)
+    (machine : machine-Machine) : Type 0 where
+  pub table_long : length machine.table ≡ length words * stride
+  pub out_long : length machine.out ≡ length words
+  pub fail_long : length machine.fail ≡ length words
+  pub dead : get_elem? machine.out 0 ≡ some 0
+  pub finished : (s : ℕ) → s < length words → Finished kind patterns words stride machine s
+
+-- What `finish` does with the row of `s` up to the symbol `n`. `f` is the state to go on from, and `first` the one
+-- after the empty word.
+abbrev pub Passes : (before : List ℕ) (stride first s f c g : ℕ) → Type 0
+Passes before stride first s f c g =
+    ((s ≡ 1) × (g ≡ first)) ⊎ ((s ≢ 1) × (get_elem? before (f * stride + c) ≡ some g))
+
+abbrev pub Named : (stops : Bool) (own : List ℕ) → ℕ → Type 0
+Named stops own t = (stops ≡ true) × (o : ℕ) × (get_elem? own t ≡ some o) × (o ≢ 0)
+
+pub record RowUpTo (stops : Bool) (stride first s f n : ℕ) (trie : trie-Trie) (before after : machine-Machine) : Type 0
+    where
+  pub table_long : length after.table ≡ length before.table
+  pub fail_long : length after.fail ≡ length before.fail
+  pub same_out : after.out ≡ before.out
+  pub others : (j : ℕ) → (j < s * stride) ⊎ (s * stride + n ≤ j) → get_elem? after.table j ≡ get_elem? before.table j
+  pub row : (c : ℕ) → c < n
+      → (t : ℕ) × (g : ℕ) × (v : ℕ) × (get_elem? trie.table (s * stride + c) ≡ some t)
+        × Passes before.table stride first s f c g × (get_elem? after.table (s * stride + c) ≡ some v)
+        × (((t ≡ 0) × (v ≡ g)) ⊎ ((t ≢ 0) × (v ≡ t)))
+  pub fails : (t g : ℕ) → get_elem? after.fail t ≡ some g
+      → ((get_elem? before.fail t ≡ some g)
+          × ((c : ℕ) → c < n → get_elem? trie.table (s * stride + c) ≡ some t → t ≡ 0))
+        ⊎ ((c : ℕ) × (h : ℕ) × (c < n) × (get_elem? trie.table (s * stride + c) ≡ some t) × (t ≢ 0)
+          × Passes before.table stride first s f c h
+          × ((Named stops trie.own t × (g ≡ 0)) ⊎ ((Named stops trie.own t → ⊥) × (g ≡ h))))
+
+-- ---- What a search reads
+
+-- An entry `e` of the packed table has the place of the next state's row. If the highest bit is set, then the search
+-- has to look at that state. If it's not, then the state goes on, and no pattern ends there.
+abbrev pub Packs : (out : List ℕ) (stride t e : ℕ) → Type 0
+Packs out stride t e =
+    ((e ≡ t * stride) × (t ≢ 0) × (get_elem? out t ≡ some 0)) ⊎ (e ≡ t * stride + 2 ^ 31)
+
+-- The patterns are lists of bytes here.
+pub record IsReady (kind : MatchKind) (fold : ℕ → ℕ) (patterns : List (List ℕ)) (classes : List ℕ) (stride : ℕ)
+    (table out depth lens : List ℕ) (words : List (List ℕ)) : Type 0 where
+  pub sorts : Sorts fold classes patterns
+  pub small : (byte : ℕ) → byte < 256 → class classes byte < stride
+  pub root : get_elem? words 1 ≡ some []
+  pub deep : Deep words depth
+  pub known : (s : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → InTrie kind (as_symbols classes patterns) w
+  pub out_long : length out ≡ length words
+  pub ends : (s o : ℕ) → get_elem? out s ≡ some o → Ends kind (as_symbols classes patterns) words s o
+  pub dead : get_elem? out 0 ≡ some 0
+  pub room : length words * stride ≤ 2 ^ 31
+  pub table_long : length table ≡ length words * stride
+  pub row : (s c : ℕ) → s < length words → c < stride
+      → (t e : ℕ) × (get_elem? table (s * stride + c) ≡ some e)
+        × Turns kind (as_symbols classes patterns) words s c t × (t < length words) × Packs out stride t e
+  pub lens_long : length lens ≡ length patterns
+  pub lens_are : (p : ℕ) (w : List ℕ) → get_elem? patterns p ≡ some w → get_elem? lens p ≡ some (length w)
+
+-- Some pattern is at the place `at` of the text, and ends no later than `end`.
+abbrev pub IsStart : (fold : ℕ → ℕ) (patterns : List (List ℕ)) (haystack : List ℕ) (end at : ℕ) → Type 0
+IsStart fold patterns haystack end at =
+    (p : ℕ) × (w : List ℕ) × (get_elem? patterns p ≡ some w) × (at + length w ≤ end)
+    × (map fold (take (length w) (drop at haystack)) ≡ map fold w)
+
+-- ---- Matches that overlap
+
+-- Of two matches that end at the same place, this is what makes `q` the later one. It starts `j` places after `p`.
+abbrev pub ComesLater : (p j q : ℕ) → Type 0
+ComesLater p j q = (0 < j) ⊎ ((j ≡ 0) × (p < q))
+
+-- `o` is the pattern that comes next after `p` at the same end, plus 1, and 0 if there is none.
+abbrev pub IsAfter : (patterns : List (List ℕ)) (p : ℕ) (w : List ℕ) (o : ℕ) → Type 0
+IsAfter patterns p w zero =
+    (q j : ℕ) → j ≤ length w → get_elem? patterns q ≡ some (drop j w) → ComesLater p j q → ⊥
+IsAfter patterns p w (suc r) =
+    (i : ℕ) × (i ≤ length w) × (get_elem? patterns r ≡ some (drop i w)) × ComesLater p i r
+    × ((q j : ℕ) → j ≤ length w → get_elem? patterns q ≡ some (drop j w) → ComesLater p j q
+      → (i < j) ⊎ ((i ≡ j) × (r ≤ q)))
+
+abbrev pub AreAfter : (patterns : List (List ℕ)) (after : List ℕ) → Type 0
+AreAfter patterns after =
+    (length after ≡ length patterns)
+    × ((p o : ℕ) (w : List ℕ) → get_elem? patterns p ≡ some w → get_elem? after p ≡ some o → IsAfter patterns p w o)
+
+-- What `followers` gives for `p`, whose state is `h`: the next pattern that has the same state, or else what `out` says
+-- of the state that `h` fails to.
+abbrev pub Follower : (homes fail out : List ℕ) (p h o : ℕ) → Type 0
+Follower homes fail out p h o =
+    ((r : ℕ) × (o ≡ suc r) × (p < r) × (get_elem? homes r ≡ some h)
+      × ((q : ℕ) → p < q → q < r → get_elem? homes q ≢ some h))
+    ⊎ (((q : ℕ) → p < q → get_elem? homes q ≢ some h)
+      × (((h ≡ 1) × (o ≡ 0))
+        ⊎ ((h ≢ 1) × (f : ℕ) × (get_elem? fail h ≡ some f) × (get_elem? out f ≡ some o))))
+
+-- What `followers` knows of the state `h` once it has done the patterns from `left` on: `v` is the first one there,
+-- plus 1.
+abbrev pub FirstFrom : (homes : List ℕ) (left h v : ℕ) → Type 0
+FirstFrom homes left h v =
+    ((v ≡ 0) × ((q : ℕ) → left ≤ q → get_elem? homes q ≢ some h))
+    ⊎ ((r : ℕ) × (v ≡ suc r) × (left ≤ r) × (get_elem? homes r ≡ some h)
+      × ((q : ℕ) → left ≤ q → q < r → get_elem? homes q ≢ some h))

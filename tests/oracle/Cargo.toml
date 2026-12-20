@@ -1,0 +1,14 @@
+# Writes random searches, with what the Rust crate finds.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+aho-corasick = "=1.1.5"
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true

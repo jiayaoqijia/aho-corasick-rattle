@@ -1,0 +1,104 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From the states that an automaton goes through to the match that wins.
+--
+-- The text and the patterns are lists of symbols here. A symbol stands for all bytes that count as the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.specs.Automaton use InTrie, IsLive, IsWord, LeadsTo, Out, Own, Won
+from Rattle.aho_corasick.types use MatchKind
+from native.List use drop, drop-drop, get_elem?, length, length-append, length-drop
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the trie holds
+
+pub trie_front : {kind : MatchKind} {patterns : List (List ℕ)} (v : List ℕ) (c : ℕ)
+    → InTrie kind patterns (v ++ [ c ]) → InTrie kind patterns v
+trie_front v c (inl empty) = absurd (omega only (ap length empty, length-append v [ c ]))
+trie_front v c (inr (w, is_word, rest, is)) = inr (w, is_word, c ∷ rest, is ∙ append_assoc v [ c ] rest)
+
+pub word_in : {kind : MatchKind} {patterns : List (List ℕ)} (w : List ℕ) → IsWord kind patterns w
+    → InTrie kind patterns w
+word_in w is_word = inr (w, is_word, [], sym (append-nil w))
+
+mod _ {kind : MatchKind} {patterns : List (List ℕ)} where
+  pub won_later : (x : List ℕ) (j k : ℕ) → j ≤ k → Won kind patterns x j → Won kind patterns x k
+  won_later _ j k later (does, i, before, w, is_word, rest, is) =
+      (does, i, omega only (before, later), w, is_word, rest, is)
+
+  pub won_tail : (x : List ℕ) (k m : ℕ) → (Won kind patterns x k → ⊥) → Won kind patterns x (k + m)
+      → Won kind patterns (drop k x) m
+  won_tail x k m unwon (does, j, before, w, is_word, rest, is) =
+      let cases : (k ≤ j) ⊎ (j < k) = omega in
+      elim cases [
+        | inl late ↦
+            (does, j - k, omega only (late, before), w, is_word, rest,
+              drop-drop (j - k) k x ∙ ap (λ it. drop it x) (omega only (late)) ∙ is)
+        | inr early ↦ absurd (unwon (does, j, early, w, is_word, rest, is))
+      ]
+
+  pub won_whole : (x : List ℕ) (k m : ℕ) → Won kind patterns (drop k x) m → Won kind patterns x (k + m)
+  won_whole x k m (does, j, before, w, is_word, rest, is) =
+      (does, k + j, omega only (before), w, is_word, rest, sym (drop-drop j k x) ∙ is)
+
+  -- No word ends here that starts before the first live start.
+  pub none_before : (x : List ℕ) (k a : ℕ) → IsLive kind patterns x k
+      → ((j : ℕ) → a ≤ j → j < k → IsLive kind patterns x j → ⊥)
+      → (j : ℕ) → a ≤ j → j < k → IsWord kind patterns (drop j x) → ⊥
+  none_before x k a live first j late early is_word =
+      first j late early
+        (omega only (early, live.0), word_in (drop j x) is_word,
+          λ won. live.2 (won_later x j k (omega only (early)) won))
+
+  pub out_own : (v : List ℕ) (p : ℕ) → Own kind patterns v (suc p) → Out kind patterns v (suc p)
+  out_own v p own = (0, omega, own, (λ won. absurd (omega only (won.2))), λ j less _. absurd (omega only (less)))
+
+  -- What ends here is the state's own word, or else what ends at the state for the next live start.
+  pub out_fail : (words : List (List ℕ)) (v : List ℕ) (f o : ℕ) → Own kind patterns v 0
+      → LeadsTo kind patterns words 1 v f
+      → (f ≡ 0 → o ≡ 0)
+      → ((w : List ℕ) → f ≢ 0 → get_elem? words f ≡ some w → Out kind patterns w o)
+      → Out kind patterns v o
+  out_fail words v f o own (inl (dead, none_live)) is_none _ =
+      subst (Out kind patterns v) (sym (is_none dead))
+        (λ m short is_word unwon.
+          let cases : (m ≡ 0) ⊎ (1 ≤ m) = omega in
+          elim cases [
+            | inl front ↦ own (subst (λ it. IsWord kind patterns (drop it v)) front is_word)
+            | inr late ↦ none_live m late (short, word_in (drop m v) is_word, unwon)
+          ])
+  out_fail words v f zero own (inr (k, from, live, first, is_state, word)) _ ends =
+      λ m short is_word unwon.
+        let cases : (m ≡ 0) ⊎ (1 ≤ m) = omega in
+        elim cases [
+          | inl front ↦ own (subst (λ it. IsWord kind patterns (drop it v)) front is_word)
+          | inr late ↦
+              let cases : (m < k) ⊎ (k ≤ m) = omega in
+              elim cases [
+                | inl early ↦ none_before v k 1 live first m late early is_word
+                | inr behind ↦
+                    let place : k + (m - k) ≡ m = omega in
+                    ends (drop k v) is_state word (m - k) (omega only (short, length-drop k v))
+                      (subst (IsWord kind patterns) (sym (drop-drop (m - k) k v ∙ ap (λ it. drop it v) place)) is_word)
+                      (λ won. unwon (subst (Won kind patterns v) place (won_whole v k (m - k) won)))
+              ]
+        ]
+  out_fail words v f (suc p) own (inr (k, from, live, first, is_state, word)) _ ends =
+      let (m, short, owns, unwon, none_first) = ends (drop k v) is_state word in
+      (k + m, omega only (short, length-drop k v, live.0),
+        subst (λ it. Own kind patterns it (suc p)) (drop-drop m k v) owns,
+        (λ won. unwon (won_tail v k m live.2 won)),
+        λ j less is_word.
+          let cases : (j ≡ 0) ⊎ ((1 ≤ j) × (j < k)) ⊎ (k ≤ j) = omega in
+          elim cases [
+            | inl front ↦ own (subst (λ it. IsWord kind patterns (drop it v)) front is_word)
+            | inr (inl (late, early)) ↦ none_before v k 1 live first j late early is_word
+            | inr (inr behind) ↦
+                none_first (j - k) (omega only (less, behind))
+                  (subst (IsWord kind patterns)
+                    (sym (drop-drop (j - k) k v ∙ ap (λ it. drop it v) (omega only (behind)))) is_word)
+          ])

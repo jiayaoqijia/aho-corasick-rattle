@@ -1,0 +1,267 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The searches.
+
+ghost { from native.List use get_elem? as at };
+
+use crate::builder::{AhoCorasickBuilder, BuildError};
+use crate::prefilter::Starts;
+use crate::iter::{FindIter, FindOverlappingIter};
+use crate::{Anchored, Input, Match, MatchKind};
+use std::cell::Seen;
+use std::marker::Model;
+
+/// In an entry of the table, this bit says that the search has to look at the next state.
+pub(crate) const LOOK: u32 = 0x8000_0000;
+
+/// An automaton that finds many patterns in one pass over the text.
+///
+/// A contract sees the patterns, and how they are searched for.
+#[derive(Drop)]
+pub struct AhoCorasick {
+    pub(crate) classes: [u16; 256],
+    /// A row of the table has `1 << shift` entries, one for each class of bytes.
+    pub(crate) shift: u32,
+    pub(crate) table: Vec<u32>,
+    /// The pattern that wins at each state, plus 1, or 0 if there is none.
+    pub(crate) out: Vec<u32>,
+    /// The length of each state's word.
+    pub(crate) depth: Vec<u32>,
+    /// The length of each pattern.
+    pub(crate) lens: Vec<u32>,
+    /// For the kind `Standard`: the pattern that comes next if both end at the same place, plus 1, or 0.
+    pub(crate) after: Vec<u32>,
+    pub(crate) kind: MatchKind,
+    pub(crate) ignores_case: bool,
+    /// If it's there, then the search looks at state 1, and skips text.
+    pub(crate) starts: Option<Starts>,
+    /// The patterns, only for the contracts. It takes no space.
+    pub(crate) patterns: Seen<Vec<Vec<u8>>>,
+
+    ghost ready: {
+        (shift < 32)
+        × (words : List (List ℕ))
+        × specs.automaton.IsReady kind (specs.fold ignores_case) patterns.1 classes (2 ^ shift) table out depth lens
+          words
+    },
+    ghost follow: {
+        kind ≡ types.Standard → specs.automaton.AreAfter (specs.automaton.as_symbols classes patterns.1) after
+    },
+    ghost same: { (it : _) → starts ≡ Some it → it ≡ (ignores_case, patterns.1) },
+}
+
+impl Model for AhoCorasick {
+    ghost Value = { specs.Searcher };
+    ghost AhoCorasick = {
+        λ classes shift table out depth lens after kind ignores_case starts patterns.
+          record { kind = kind; ignores_case = ignores_case; patterns = patterns.1 }
+    };
+}
+
+impl AhoCorasick {
+    /// An automaton for these patterns, of the kind `Standard`.
+    pub fn new<P: AsRef<[u8]>>(patterns: &[P]) -> Result<AhoCorasick, BuildError>
+        ensures {
+            (made : specs.Searcher) → result ≡ Ok made
+            → (made.kind ≡ types.Standard) × (made.ignores_case ≡ false)
+              × specs.AreBytes P-AsSlice.as_ref_gives patterns.now made.patterns
+        }
+        ensures error { specs.FailsIfLarge P-AsSlice.as_ref_gives patterns.now result }
+    {
+        AhoCorasick::builder().build(patterns)
+    }
+
+    pub fn builder() -> AhoCorasickBuilder
+        ensures { result ≡ record { kind = types.Standard; ignores_case = false } }
+    {
+        AhoCorasickBuilder::new()
+    }
+
+    /// The match that wins. There is none if the input's start is past its end.
+    #[inline]
+    pub fn find<'h, I: Into<Input<'h>>>(&self, input: I) -> Option<Match>
+        ensures { (where_ : specs.Input) × I-Into.into_gives input where_ × specs.Finds self.now where_ result }
+    {
+        self.find_in(input.into())
+    }
+
+    /// Whether there is any match.
+    #[inline]
+    pub fn is_match<'h, I: Into<Input<'h>>>(&self, input: I) -> bool
+        ensures {
+            (where_ : specs.Input) × I-Into.into_gives input where_
+            × (result ≡ true ↔ ((m : specs.Match) × specs.IsMatch self.now where_ m))
+        }
+    {
+        match self.find_in(input.into()) {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// All matches that don't overlap, from left to right. Each search starts where the last match ended.
+    #[inline]
+    pub fn find_iter<'a, 'h, I: Into<Input<'h>>>(&'a self, input: I) -> FindIter<'a, 'h>
+        ensures { (result.searcher ≡ self.now) × I-Into.into_gives input result.input × (result.last ≡ None) }
+    {
+        FindIter::of(self, input.into())
+    }
+
+    /// All matches, also those that overlap. They come in the order of their ends. At one end the longest comes first,
+    /// and of patterns that are the same the first one.
+    ///
+    /// The kind has to be `Standard`, and the input unanchored.
+    #[inline]
+    pub fn find_overlapping_iter<'a, 'h, I: Into<Input<'h>>>(&'a self, input: I) -> FindOverlappingIter<'a, 'h>
+        requires { self.now.kind ≡ types.Standard }
+        requires unanchored {
+            (where_ : specs.Input) → I-Into.into_gives input where_ → where_.is_anchored ≡ false
+        }
+        ensures { (result.searcher ≡ self.now) × I-Into.into_gives input result.input × (result.last ≡ None) }
+    {
+        FindOverlappingIter::of(self, input.into())
+    }
+
+    /// How many patterns there are.
+    #[inline]
+    pub fn patterns_len(&self) -> usize
+        ensures { result ≡ length self.now.patterns }
+    {
+        self.lens.len()
+    }
+
+    #[inline]
+    pub fn match_kind(&self) -> MatchKind
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+
+    pub(crate) fn find_in(&self, input: Input) -> Option<Match>
+        ensures { specs.Finds self.now input result }
+    {
+        let start = input.start();
+        let end = input.end();
+        if start > end {
+            return None;
+        }
+        match input.get_anchored() {
+            Anchored::No => self.scan(input.haystack(), start, end),
+            Anchored::Yes => self.front(input.haystack(), start, end),
+        }
+    }
+
+    /// The match that wins from `start` up to `end`.
+    fn scan(&self, haystack: &[u8], start: usize, end: usize) -> Option<Match>
+        requires { (start ≤ end) × (end ≤ length haystack.now) }
+        ensures { specs.Finds self.now (specs.part haystack.now start end) result }
+    {
+        let table: &[u32] = &self.table;
+        let out: &[u32] = &self.out;
+        let lens: &[u32] = &self.lens;
+        let classes = &self.classes;
+        let shift = self.shift;
+        // If the match that ends first wins, then the first one is enough.
+        let first_wins = match self.kind {
+            MatchKind::Standard => true,
+            MatchKind::LeftmostFirst => false,
+            MatchKind::LeftmostLongest => false,
+        };
+        let mut found = None;
+        let empty = out[1];
+        if empty != 0 {
+            found = Some(Match::of(empty - 1, start, start));
+            if first_wins {
+                return found;
+            }
+        }
+        // The place of a state's row in the table. State 1 is at the start of all patterns.
+        let root = 1u32 << shift;
+        let mut row = root as usize;
+        let mut at = start;
+        let mut pause = 0;
+        if let Some(starts) = &self.starts {
+            if empty == 0 {
+                at = starts.skip(haystack, at, end, &mut pause);
+            }
+        }
+        'scan: while at < end {
+            let mut entry = table[row + classes[haystack[at] as usize] as usize];
+            at += 1;
+            if entry >= LOOK {
+                entry -= LOOK;
+                if entry == 0 {
+                    return found;
+                }
+                let named = out[(entry >> shift) as usize];
+                if named != 0 {
+                    found = Some(Match::of(named - 1, at - lens[named as usize - 1] as usize, at));
+                    if first_wins {
+                        return found;
+                    }
+                } else if entry == root {
+                    if let Some(starts) = &self.starts {
+                        at = starts.skip(haystack, at, end, &mut pause);
+                    }
+                }
+            }
+            row = entry as usize;
+        }
+        found
+    }
+
+    /// The match that wins among those that start at `start`, up to `end`.
+    fn front(&self, haystack: &[u8], start: usize, end: usize) -> Option<Match>
+        requires { (start ≤ end) × (end ≤ length haystack.now) }
+        ensures {
+            specs.Finds self.now (record { haystack = haystack.now; start = start; end = end; is_anchored = true })
+              result
+        }
+    {
+        let table: &[u32] = &self.table;
+        let out: &[u32] = &self.out;
+        let depth: &[u32] = &self.depth;
+        let lens: &[u32] = &self.lens;
+        let classes = &self.classes;
+        let shift = self.shift;
+        let first_wins = match self.kind {
+            MatchKind::Standard => true,
+            MatchKind::LeftmostFirst => false,
+            MatchKind::LeftmostLongest => false,
+        };
+        let mut found = None;
+        let empty = out[1];
+        if empty != 0 {
+            found = Some(Match::of(empty - 1, start, start));
+            if first_wins {
+                return found;
+            }
+        }
+        let root = 1u32 << shift;
+        let mut row = root as usize;
+        let mut at = start;
+        'front: while at < end {
+            let mut entry = table[row + classes[haystack[at] as usize] as usize];
+            at += 1;
+            if entry >= LOOK {
+                entry -= LOOK;
+            }
+            let state = (entry >> shift) as usize;
+            let read = at - start;
+            // The state's word is shorter than what has been read, if no pattern starts with all of that.
+            if state == 0 || depth[state] as usize != read {
+                return found;
+            }
+            let named = out[state];
+            if named != 0 && lens[named as usize - 1] as usize == read {
+                found = Some(Match::of(named - 1, start, at));
+                if first_wins {
+                    return found;
+                }
+            }
+            row = entry as usize;
+        }
+        found
+    }
+}

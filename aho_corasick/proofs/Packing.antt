@@ -1,0 +1,174 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The packed table, and what has to hold for a search.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Completing use state_in
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.crate.proofs.Rows use in_row
+from Rattle.aho_corasick.specs use total
+from Rattle.aho_corasick.specs.Automaton use Deep, Files, IsMachine, IsReady, Packs, Sorts, as_symbols, class
+from Rattle.aho_corasick.types use MatchKind, machine-Machine, trie-Trie
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_bound, at_end, at_front, at_set_other, at_set_same, has_some, same_or_not
+from native.List use drop, get_elem?, length, set
+from native.Nat use
+    div-add-mod', div-lt_iff_lt-mul, div-mul-le_self, le-div_iff_mul-le, mod-eq_of_lt, mod-lt, mul-le-mul_right,
+    one-le-pow, pow-le-pow_right, pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The width of a row
+
+pub twice : (shift stride : ℕ) → stride ≡ 2 ^ shift → stride * 2 ≡ 2 ^ (shift + 1)
+twice shift stride is =
+    ap (λ it. it * 2) is ∙ sym (pow-suc 2 shift) ∙ ap (λ it. 2 ^ it) (omega)
+
+pub narrow : (shift stride count : ℕ) → stride ≡ 2 ^ shift → shift ≤ 9 → stride < count → count ≤ 257 → shift + 1 ≤ 9
+narrow shift stride count is low less small =
+    let cases : (shift ≤ 8) ⊎ (shift ≡ 9) = omega in
+    elim cases [
+      | inl lower ↦ omega only (lower)
+      | inr last ↦
+          let wide : stride ≡ 512 = is ∙ ap (λ it. 2 ^ it) last in
+          absurd (omega only (wide, less, small))
+    ]
+
+pub at_most_512 : (shift stride : ℕ) → stride ≡ 2 ^ shift → shift ≤ 9 → (0 < stride) × (stride ≤ 512)
+at_most_512 shift stride is low =
+    let wide : 2 ^ shift ≤ 2 ^ 9 = pow-le-pow_right {n = 2} omega low in
+    (omega only (is, one-le-pow shift 2 omega), omega only (is, wide))
+
+-- ---- Room for the states
+
+pub limits : (shift limit : ℕ) → shift ≤ 9 → limit ≡ 2 ^ 31 / 2 ^ shift
+    → (2 ^ 22 ≤ limit) × (limit * 2 ^ shift ≤ 2 ^ 31)
+limits shift limit low is =
+    let (some_width, wide) = at_most_512 shift (2 ^ shift) refl low in
+    (subst (λ it. 2 ^ 22 ≤ it) (sym is)
+      ((le-div_iff_mul-le {k = 2 ^ shift} {x = 2 ^ 22} {y = 2 ^ 31} some_width).1 (omega only (wide))),
+      subst (λ it. it * 2 ^ shift ≤ 2 ^ 31) (sym is) (div-mul-le_self (2 ^ 31) (2 ^ shift)))
+
+pub fits : (states limit stride : ℕ) → states ≤ limit → limit * stride ≤ 2 ^ 31 → states * stride ≤ 2 ^ 31
+fits states limit stride less room = omega only (mul-le-mul_right stride less, room)
+
+pub total_drop : (patterns : List (List ℕ)) (p : ℕ) (w : List ℕ) → get_elem? patterns p ≡ some w
+    → total (drop p patterns) ≡ length w + total (drop (p + 1) patterns)
+total_drop [] p w there = absurd (some-ne-none w (sym there))
+total_drop (v ∷ patterns) zero w there = ap (λ it. length it + total patterns) (same_some there)
+total_drop (v ∷ patterns) (suc p) w there =
+    let next : suc (p + 1) ≡ suc p + 1 = omega in
+    total_drop patterns p w there ∙ ap (λ it. length w + total (drop it (v ∷ patterns))) next
+
+pub one_length_more : (patterns : List (List ℕ)) (p : ℕ) (w : List ℕ) (lens : List ℕ) → length lens ≡ p
+    → get_elem? patterns p ≡ some w
+    → ((q : ℕ) (v : List ℕ) → q < p → get_elem? patterns q ≡ some v → get_elem? lens q ≡ some (length v))
+    → (q : ℕ) (v : List ℕ) → q < p + 1 → get_elem? patterns q ≡ some v
+    → get_elem? (lens ++ [ length w ]) q ≡ some (length v)
+one_length_more patterns p w lens long word old q v less there =
+    elim (same_or_not q p) [
+      | inl same ↦
+          ap (get_elem? (lens ++ [ length w ])) (same ∙ sym long) ∙ at_end lens (length w)
+          ∙ ap (λ it. some (length it)) (same_some (sym word ∙ ap (get_elem? patterns) (sym same) ∙ there))
+      | inr other ↦
+          let early : q < p = omega only (less, other) in
+          at_front lens [ length w ] q (omega only (early, long)) ∙ old q v early there
+    ]
+
+-- ---- One entry
+
+pub in_half : (states t shift : ℕ) → t < states → states * 2 ^ shift ≤ 2 ^ 31 → t * 2 ^ shift < 2 ^ 31
+in_half states t shift less room =
+    let more : (t + 1) * 2 ^ shift ≤ states * 2 ^ shift = mul-le-mul_right (2 ^ shift) (omega only (less)) in
+    omega only (more, room, one-le-pow shift 2 omega)
+
+pub place_is : (states t shift place : ℕ) → t < states → states * 2 ^ shift ≤ 2 ^ 31
+    → place ≡ t * 2 ^ shift % 2 ^ 32
+    → place ≡ t * 2 ^ shift
+place_is states t shift place less room is =
+    is ∙ mod-eq_of_lt {m = 2 ^ 32} (omega only (in_half states t shift less room))
+
+pub one_entry : (out : List ℕ) (stride t e i : ℕ) (old now after : List ℕ)
+    → get_elem? old i ≡ some t → i < length now → after ≡ set now i e → Packs out stride t e
+    → ((j u : ℕ) → j < i → get_elem? old j ≡ some u
+      → (x : ℕ) × (get_elem? now j ≡ some x) × Packs out stride u x)
+    → ((j : ℕ) → i ≤ j → get_elem? now j ≡ get_elem? old j)
+    → ((j u : ℕ) → j < i + 1 → get_elem? old j ≡ some u
+        → (x : ℕ) × (get_elem? after j ≡ some x) × Packs out stride u x)
+      × ((j : ℕ) → i + 1 ≤ j → get_elem? after j ≡ get_elem? old j)
+one_entry out stride t e i old now after here inside is packs before rest =
+    ((λ j u less there.
+      elim (same_or_not j i) [
+        | inl same ↦
+            (e, ap (λ it. get_elem? it j) is ∙ ap (get_elem? (set now i e)) same ∙ at_set_same now i e inside,
+              subst (λ it. Packs out stride it e)
+                (same_some (sym here ∙ ap (get_elem? old) (sym same) ∙ there)) packs)
+        | inr other ↦
+            let (x, entry, also) = before j u (omega only (less, other)) there in
+            (x, ap (λ it. get_elem? it j) is ∙ at_set_other now i j e other ∙ entry, also)
+      ]),
+      λ j more.
+        ap (λ it. get_elem? it j) is ∙ at_set_other now i j e (λ same. absurd (omega only (more, same)))
+        ∙ rest j (omega only (more)))
+
+pub unmarked : (out : List ℕ) (stride t place e : ℕ) → place ≡ t * stride → e ≡ place → t ≢ 0
+    → (o : ℕ) × (get_elem? out t ≡ some o) × (o ≡ 0)
+    → Packs out stride t e
+unmarked out stride t place e at_place is alive (o, there, unnamed) =
+    inl (is ∙ at_place, alive, there ∙ ap some unnamed)
+
+pub marked : (out : List ℕ) (stride t place e : ℕ) → place ≡ t * stride → e ≡ place + 2 ^ 31 → Packs out stride t e
+marked out stride t place e at_place is = inr (is ∙ ap (λ it. it + 2 ^ 31) at_place)
+
+-- ---- All of it
+
+mod _ {kind : MatchKind} {patterns : List (List ℕ)} {stride : ℕ} {words : List (List ℕ)} {machine : machine-Machine}
+    (made : IsMachine kind patterns words stride machine) (wide : 0 < stride) where
+  -- Each entry is in the row of some state, so it names a state.
+  pub names_state : (i t : ℕ) → get_elem? machine.table i ≡ some t → t < length words
+  names_state i t entry =
+      let place : i / stride * stride + i % stride ≡ i = div-add-mod' i stride in
+      let less : i / stride < length words =
+          (div-lt_iff_lt-mul {k = stride} {x = i} {y = length words} wide).1
+            (omega only (at_bound machine.table i entry, made.table_long)) in
+      ((made.finished (i / stride) less).row (i % stride) t (mod-lt i wide) (ap (get_elem? machine.table) place
+          ∙ entry)).1
+
+mod _ {kind : MatchKind} (fold : ℕ → ℕ) (patterns : List (List ℕ)) (classes : List ℕ) {stride : ℕ}
+    {words : List (List ℕ)} (trie : trie-Trie) (machine : machine-Machine) (table lens : List ℕ)
+    (sorts : Sorts fold classes patterns) (small : (byte : ℕ) → byte < 256 → class classes byte < stride)
+    (files : Files kind (as_symbols classes patterns) stride (length (as_symbols classes patterns)) [] words trie.table
+      trie.own trie.homes) (deep : Deep words trie.depth)
+    (made : IsMachine kind (as_symbols classes patterns) words stride machine)
+    (room : length words * stride ≤ 2 ^ 31)
+    (packed : (length table ≡ length machine.table)
+      × ((i t : ℕ) → get_elem? machine.table i ≡ some t
+        → (e : ℕ) × (get_elem? table i ≡ some e) × Packs machine.out stride t e))
+    (lens_long : length lens ≡ length patterns)
+    (lens_are : (p : ℕ) (w : List ℕ) → get_elem? patterns p ≡ some w → get_elem? lens p ≡ some (length w)) where
+  pub is_ready : IsReady kind fold patterns classes stride table machine.out trie.depth lens words
+  is_ready =
+      record {
+        sorts = sorts;
+        small = small;
+        root = files.root;
+        deep = deep;
+        known = state_in files;
+        out_long = made.out_long;
+        ends = λ s o entry.
+          (made.finished s (omega only (at_bound machine.out s entry, made.out_long))).ends o entry;
+        dead = made.dead;
+        room = room;
+        table_long = packed.0 ∙ made.table_long;
+        row = λ s c less fits_row.
+          let inside : s * stride + c < length words * stride = in_row s (length words) stride c less fits_row in
+          let (t, entry) = has_some machine.table (s * stride + c) (omega only (inside, made.table_long)) in
+          let (turns, is_state) = (made.finished s less).row c t fits_row entry in
+          let (e, packed_entry, packs) = packed.1 (s * stride + c) t entry in
+          (t, e, packed_entry, turns, is_state, packs);
+        lens_long = lens_long;
+        lens_are = lens_are;
+      }

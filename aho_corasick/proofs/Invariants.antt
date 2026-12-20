@@ -1,0 +1,245 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.aho_corasick.crate.given {𝓁} as asked_for
+from Rattle.aho_corasick.crate.proofs.Classes use Marked, Numbered
+from Rattle.aho_corasick.crate.proofs.Fronting use Follows
+from Rattle.aho_corasick.crate.proofs.Scanning use Goes
+from Rattle.aho_corasick.crate.proofs.Written use Holds
+from Rattle.aho_corasick.specs use CutsChar, at_most, fold, total
+from Rattle.aho_corasick.specs.Automaton use
+    Deep, Files, Finished, FirstFrom, Follower, IsReady, IsTrie, IsWordBelow, Packs, Reaches, RowUpTo, as_symbols,
+        symbols
+from Rattle.aho_corasick.specs.Starting use AreFiled, Filed, IsOpen
+from Rattle.aho_corasick.specs.Walking use IsWalk
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.std.contracts use string-String-read-Hidden
+from native.List use drop, get_elem?, get_or, length, set, take
+from std.Bool use true
+from std.List use List, []
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- The word of `s` is what the loop has read of the pattern. No earlier pattern ends before that, if it would win.
+abbrev pub trie-impl-Trie-insert : asked_for.trie-impl-Trie-insert-given
+trie-impl-Trie-insert = record {
+  walk = λ now.
+      let P = as_symbols now.classes.now now.patterns.now in
+      let pattern = symbols now.classes.now now.pattern.now in
+      Reaches now.args.kind P now.stride now.number (take now.i pattern) now.s now.self.old
+      × (now.hides ≡ true → (j : ℕ) → j < now.i → IsWordBelow now.args.kind P now.number (take j pattern) → ⊥)
+      × (length now.self.old.own ≤ length now.args.self.old.own + now.i)
+      × (now.i ≤ length now.pattern.now);
+  walk-measure = λ now. length now.pattern - now.i;
+}
+
+-- One number for each state below `s`.
+abbrev pub machine-by_depth : asked_for.machine-by_depth-given
+machine-by_depth = record {
+  loop-s = λ now.
+      (1 ≤ now.s) × (length now.order + 1 ≡ now.s) × (length now.order ≤ length now.depth.now)
+      × ((i key : ℕ) → get_elem? now.order i ≡ some key
+        → (d : ℕ) × (key ≡ d * 2 ^ 32 + suc i) × (get_elem? now.depth.now (suc i) ≡ some d));
+  loop-s-measure = λ now. length now.depth - now.s;
+}
+
+abbrev pub machine-impl-Machine-finish : asked_for.machine-impl-Machine-finish-given
+machine-impl-Machine-finish = record {
+  row = λ now.
+      (now.c ≤ now.stride)
+      × RowUpTo now.stops now.stride now.first now.s now.f now.c now.trie.now
+        (record now.args.self.old { out = now.self.old.out }) now.self.old
+      × ((o g : ℕ) → get_elem? now.trie.now.own now.s ≡ some o → get_elem? now.args.self.old.out now.f ≡ some g
+        → (v : ℕ) × (now.self.old.out ≡ set now.args.self.old.out now.s v)
+          × (((o ≢ 0) × (v ≡ o)) ⊎ ((o ≡ 0) × (v ≡ g))));
+  row-measure = λ now. now.stride - now.c;
+}
+
+abbrev pub machine-impl-Machine-new : asked_for.machine-impl-Machine-new-given
+machine-impl-Machine-new = record {
+  states = λ now.
+      (length now.machine.table ≡ length now.trie.now.own * now.stride)
+      × (length now.machine.out ≡ length now.trie.now.own) × (length now.machine.fail ≡ length now.trie.now.own)
+      × (now.at ≤ length now.order)
+      × ((patterns words : List (List ℕ))
+        → Files now.args.kind patterns now.stride (length patterns) [] words now.trie.now.table now.trie.now.own
+          now.trie.now.homes
+        → Deep words now.trie.now.depth
+        → Finished now.args.kind patterns words now.stride now.machine 0
+          × (get_elem? now.machine.fail 1 ≡ some 0) × (get_elem? now.machine.out 0 ≡ some 0)
+          × ((i key s d : ℕ) → i < now.at → get_elem? now.order i ≡ some key → key ≡ d * 2 ^ 32 + s → s < 2 ^ 32
+            → Finished now.args.kind patterns words now.stride now.machine s));
+  states-measure = λ now. length now.order - now.at;
+}
+
+-- The numbers of the bytes below `byte` that are in some pattern.
+abbrev pub classes-impl-Classes-new : asked_for.classes-impl-Classes-new-given
+classes-impl-Classes-new = record {
+  patterns = λ now. 
+      (now.p ≤ length now.patterns.now) × (length now.used ≡ 256)
+      × Marked now.ignores_case now.patterns.now now.p now.used;
+  patterns-measure = λ now. length now.patterns - now.p;
+  bytes = λ now.
+      (length now.used ≡ 256)
+      × (Marked now.ignores_case now.patterns.now now.p now.used
+        × ((j b : ℕ) → j < now.i → get_elem? now.pattern.now j ≡ some b
+          → get_elem? now.used (fold now.ignores_case b) ≡ some true));
+  bytes-measure = λ now. length now.pattern - now.i;
+  number = λ now. Numbered now.used now.byte now.next now.numbers × (now.byte ≤ 256);
+  number-measure = λ now. 256 - now.byte;
+  fill = λ now.
+      (length now.of ≡ 256) × (now.byte ≤ 256)
+      × ((j : ℕ) → j < now.byte → get_elem? now.of j ≡ get_elem? now.numbers (fold now.ignores_case j));
+  fill-measure = λ now. 256 - now.byte;
+}
+
+abbrev pub builder-pack : asked_for.builder-pack-given
+builder-pack = record {
+  loop-i = λ now.
+      (length now.table.old ≡ length now.args.table.old)
+      × ((i t : ℕ) → i < now.i → get_elem? now.args.table.old i ≡ some t
+        → (e : ℕ) × (get_elem? now.table.old i ≡ some e) × Packs now.out.now (2 ^ now.shift) t e)
+      × ((i : ℕ) → now.i ≤ i → get_elem? now.table.old i ≡ get_elem? now.args.table.old i);
+  loop-i-measure = λ now. length now.table - now.i;
+}
+
+abbrev pub builder-impl-AhoCorasickBuilder-build : (g : _) → asked_for.builder-impl-AhoCorasickBuilder-build-given g
+builder-impl-AhoCorasickBuilder-build g = record {
+  copy = λ now.
+      (now.copied ≤ length now.patterns.now) × (length now.lists ≡ now.copied)
+      × ((i : ℕ) (text : g.P.Value) → i < now.copied → get_elem? now.patterns.now i ≡ some text
+        → (bytes : List ℕ) × (get_elem? now.lists i ≡ some bytes) × g.P-AsSlice.as_ref_gives text bytes);
+  copy-measure = λ now. length now.patterns - now.copied;
+}
+
+-- The states are no more than two and the bytes of the patterns so far.
+abbrev pub builder-impl-AhoCorasickBuilder-build_from : asked_for.builder-impl-AhoCorasickBuilder-build_from-given
+builder-impl-AhoCorasickBuilder-build_from = record {
+  widen = λ now. (now.stride ≡ 2 ^ now.shift) × (now.shift ≤ 9);
+  widen-measure = λ now. 9 - now.shift;
+  insert = λ now.
+      (now.p ≤ length now.patterns)
+      × IsTrie now.fields_of-self.kind (as_symbols now.classes.of now.patterns) now.stride now.p now.trie
+      × (length now.trie.own ≤ now.limit)
+          × (length now.trie.own + total (drop now.p now.patterns) ≤ total now.patterns + 2)
+      × (length now.lens ≡ now.p)
+      × ((q : ℕ) (w : List ℕ) → q < now.p → get_elem? now.patterns q ≡ some w
+        → get_elem? now.lens q ≡ some (length w));
+  insert-measure = λ now. length now.patterns - now.p;
+}
+
+-- It has looked at all states that it has been in.
+abbrev pub search-impl-AhoCorasick-scan : asked_for.search-impl-AhoCorasick-scan-given
+search-impl-AhoCorasick-scan = record {
+  scan = λ now.
+      let self = now.fields_of-self in
+      (now.first_wins ≡ true → now.found ≡ none)
+      × ((words : List (List ℕ))
+        → IsReady self.kind (fold self.ignores_case) self.patterns.1 self.classes (2 ^ self.shift) self.table self.out
+          self.depth self.lens words
+        → Goes self.kind self.ignores_case self.patterns.1 self.classes now.haystack.now now.start now.end words
+          (2 ^ self.shift) now.found now.row now.at);
+  scan-measure = λ now. now.end - now.at;
+}
+
+-- It is in the state for all that it has read.
+abbrev pub search-impl-AhoCorasick-front : asked_for.search-impl-AhoCorasick-front-given
+search-impl-AhoCorasick-front = record {
+  front = λ now.
+      let self = now.fields_of-self in
+      (words : List (List ℕ))
+        → IsReady self.kind (fold self.ignores_case) self.patterns.1 self.classes (2 ^ self.shift) self.table self.out
+          self.depth self.lens words
+        → Follows self.kind self.ignores_case self.patterns.1 self.classes now.haystack.now now.start now.end words
+          (2 ^ self.shift) now.found now.row now.at;
+  front-measure = λ now. now.end - now.at;
+}
+
+-- ---- `replace.rt`
+
+abbrev pub replace-impl-AhoCorasick-replace_all : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    → (g : _) → asked_for.replace-impl-AhoCorasick-replace_all-given g
+replace-impl-AhoCorasick-replace_all g = record {
+  replace = λ now.
+      let text = now.haystack.now in
+      Holds (CutsChar text) g.B-AsStr.as_ref_gives now.replace_with.now now.self.now text now.new now.done now.matches
+      × IsBoundary text now.done;
+  replace-measure = λ now. at_most now.matches;
+}
+
+abbrev pub replace-impl-AhoCorasick-replace_all_bytes :
+    (g : _) → asked_for.replace-impl-AhoCorasick-replace_all_bytes-given g
+replace-impl-AhoCorasick-replace_all_bytes g = record {
+  replace = λ now.
+      let text = now.haystack.now in
+      Holds (λ _. ⊥) g.B-AsSlice.as_ref_gives now.replace_with.now now.self.now text now.new now.done now.matches;
+  replace-measure = λ now. at_most now.matches;
+}
+
+-- ---- `follow.rt`
+
+-- The patterns from `left` on have been done.
+abbrev pub follow-followers : asked_for.follow-followers-given
+follow-followers = record {
+  follow = λ now.
+      (now.left ≤ length now.homes.now) × (length now.after ≡ length now.homes.now)
+      × (length now.same ≡ length now.out.now)
+      × ((p h o : ℕ) → now.left ≤ p → get_elem? now.homes.now p ≡ some h → get_elem? now.after p ≡ some o
+        → Follower now.homes.now now.fail.now now.out.now p h o)
+      × ((h v : ℕ) → get_elem? now.same h ≡ some v → FirstFrom now.homes.now now.left h v);
+  follow-measure = λ now. now.left;
+}
+
+-- ---- `iter.rt`
+
+-- The place, where no match is left to give unless `next` says so.
+abbrev pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next :
+    asked_for.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-given
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next = record {
+  walk = λ now.
+      let self = now.fields_of-self in
+      IsWalk self.ignores_case self.patterns.1 self.classes.now self.input.haystack self.input.start self.input.end
+        (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now now.row now.at now.next self.last.1;
+  walk-measure = λ now. now.end - now.at;
+}
+
+-- ---- `prefilter.rt`
+
+-- No pattern starts before `at`.
+abbrev pub prefilter-look : (generics : _) → asked_for.prefilter-look-given generics
+prefilter-look generics = record {
+  look = λ now.
+      (now.from ≤ now.at) × (now.at ≤ now.end)
+      × ((place : ℕ) → now.from ≤ place → place < now.at
+        → (place + 3 < now.end) × (generics.T-Tells.may now.tables now.haystack.now place → ⊥));
+  look-measure = λ now. now.end - now.at;
+}
+
+-- Each of the first `p` patterns has its bit in all entries that it needs.
+abbrev pub prefilter-impl-Starts-new : asked_for.prefilter-impl-Starts-new-given
+prefilter-impl-Starts-new = record {
+  shortest = λ now.
+      (now.p ≤ length now.patterns.now) × (now.count ≤ 4)
+      × ((q : ℕ) (w : List ℕ) → q < now.p → get_elem? now.patterns.now q ≡ some w → now.count ≤ length w);
+  shortest-measure = λ now. length now.patterns - now.p;
+  others = λ now.
+      (now.i ≤ 128)
+      × ((k : ℕ) → 32 * now.count ≤ k → k < now.i
+        → (get_or now.low k 0 ≡ 255) × (get_or now.low (k + 128) 0 ≡ 255) × (get_or now.high k 0 ≡ 255)
+          × (get_or now.high (k + 128) 0 ≡ 255));
+  others-measure = λ now. 128 - now.i;
+  patterns = λ now.
+      (now.p ≤ length now.patterns.now) × IsOpen now.low now.high now.count
+      × AreFiled (fold now.ignores_case) now.patterns.now now.low now.high now.is_wide now.p;
+  patterns-measure = λ now. length now.patterns - now.p;
+  places = λ now.
+      (now.j ≤ now.count) × IsOpen now.low now.high now.count
+      × AreFiled (fold now.ignores_case) now.patterns.now now.low now.high now.is_wide now.p
+      × Filed (fold now.ignores_case) now.pattern.now now.low now.high now.table (now.group % 8) now.j;
+  places-measure = λ now. now.count - now.j;
+}

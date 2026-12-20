@@ -1,0 +1,12 @@
+{
+  "name": "aho-corasick-rattle",
+  "version": "0.1.0",
+  "description": "Use aho-corasick-rattle, a proved search for many patterns at once in Rattle: find, replace, overlapping and leftmost matches.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/aho-corasick-rattle",
+  "repository": "https://github.com/jiayaoqijia/aho-corasick-rattle"
+}

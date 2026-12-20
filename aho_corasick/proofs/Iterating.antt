@@ -1,0 +1,290 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `iter.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Iterating {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Rows use seen
+from Rattle.aho_corasick.crate.proofs.Searching {𝓁} use root_is
+from Rattle.aho_corasick.crate.proofs.Symbols use AreSmall
+from Rattle.aho_corasick.crate.proofs.Walking use
+    walk_after, walk_begins, walk_byte, walk_out, walk_places, walk_row, walk_skips
+from Rattle.aho_corasick.specs.Walking use IsWalk
+from Rattle.aho_corasick.specs use Match, fold
+from Rattle.aho_corasick.specs.Automaton use IsReady, IsStart
+from Rattle.aho_corasick.types use Standard
+from native.List use get_elem?
+from native.Nat use one-le-pow
+from std.Bool use Bool
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+wide : (shift : ℕ) → 0 < 2 ^ shift
+wide shift = one-le-pow shift 2 omega
+
+starts_same : {ignores_case ignores_case' : Bool} {patterns patterns' : List (List ℕ)} {haystack haystack' : List ℕ}
+    {end end' place : ℕ}
+    → ignores_case ≡ ignores_case' → patterns ≡ patterns' → haystack ≡ haystack' → end ≡ end'
+    → IsStart (fold ignores_case) patterns haystack end place
+        → IsStart (fold ignores_case') patterns' haystack' end' place
+starts_same one two three four it = rw (one, two, three, four) at it
+
+pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-table :
+    needs.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-table-goal
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-table known =
+    let self = known.fields_of-self in
+    let text = self.input.haystack in
+    let small : AreSmall text =
+        subst AreSmall known.haystack-haystack.ensures.value known.haystack-haystack.range-items in
+    let walk =
+        subst
+          (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+            (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.walk.row known.walk.at it
+            self.last.1)
+          known.if-next-eq0.is known.walk.invariant in
+    let inside : known.walk.at < self.input.end = omega only (known.if-at-end.is, known.end-end.ensures.value) in
+    let here : get_elem? text known.walk.at ≡ some known.element-haystack.value =
+        ap (λ it. get_elem? it known.walk.at) (sym known.haystack-haystack.ensures.value) ∙ known.element-haystack.is in
+    (walk_row self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+      (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+      known.walk.row known.walk.at known.element-haystack.value known.element-self-classes.value self.last.1
+      walk inside here known.element-self-classes.is).0
+
+pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-out :
+    needs.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-out-goal
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-out known =
+    let self = known.fields_of-self in
+    let text = self.input.haystack in
+    let small : AreSmall text =
+        subst AreSmall known.haystack-haystack.ensures.value known.haystack-haystack.range-items in
+    let walk =
+        subst
+          (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+            (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.walk.row known.walk.at it
+            self.last.1)
+          known.if-next-eq0.is known.walk.invariant in
+    let inside : known.walk.at < self.input.end = omega only (known.if-at-end.is, known.end-end.ensures.value) in
+    let here : get_elem? text known.walk.at ≡ some known.element-haystack.value =
+        ap (λ it. get_elem? it known.walk.at) (sym known.haystack-haystack.ensures.value) ∙ known.element-haystack.is in
+    walk_out self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+      (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+      known.walk.row known.walk.at known.element-haystack.value known.element-self-classes.value
+      known.element-self-table.value known.entry.result self.last.1 walk inside here known.element-self-classes.is
+      known.element-self-table.is known.if-entry-ge2147483648.is known.entry.is
+
+pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next-walk-preserved :
+    needs.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-walk-preserved-goal
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next-walk-preserved known =
+    let self = known.fields_of-self in
+    let text = self.input.haystack in
+    let small : AreSmall text =
+        subst AreSmall known.haystack-haystack.ensures.value known.haystack-haystack.range-items in
+    let walk =
+        subst
+          (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+            (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.walk.row known.walk.at it
+            self.last.1)
+          known.if-next-eq0.is known.walk.invariant in
+    let inside : known.walk.at < self.input.end = omega only (known.if-at-end.is, known.end-end.ensures.value) in
+    let here : get_elem? text known.walk.at ≡ some known.element-haystack.value =
+        ap (λ it. get_elem? it known.walk.at) (sym known.haystack-haystack.ensures.value) ∙ known.element-haystack.is in
+    let after : IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+          (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.if-entry-ge2147483648.entry
+              known.at.result
+          known.if-entry-ge2147483648.next self.last.1 =
+        subst
+          (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+            (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.if-entry-ge2147483648.entry
+                it
+            known.if-entry-ge2147483648.next self.last.1)
+          (sym known.at.is)
+          (walk_byte self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+          (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+            known.walk.row known.walk.at known.element-haystack.value known.element-self-classes.value
+            known.element-self-table.value known.if-entry-ge2147483648.entry known.if-entry-ge2147483648.next
+                self.last.1 walk
+            inside here known.element-self-classes.is known.element-self-table.is
+            (elim known.if-entry-ge2147483648.branch [
+              | inl way ↦
+                  inl
+                    (way.if-entry-ge2147483648.is, way.entry-is ∙ way.entry.is,
+                      ap (λ it. get_elem? self.out.now (it / 2 ^ self.shift)) way.entry-is ∙ way.element-self-out.is
+                        ∙ ap some (sym way.next-is))
+              | inr way ↦ inr (way.if-entry-ge2147483648.is, way.entry-is, way.next-is ∙ known.if-next-eq0.is)
+            ])) in
+    let stays : known.if-entry-ge2147483648.at ≡ known.at.result
+        → IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+          (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.if-entry-ge2147483648.entry
+              known.if-entry-ge2147483648.at
+          known.if-entry-ge2147483648.next self.last.1 =
+        λ same. subst
+          (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+              (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now
+                  known.if-entry-ge2147483648.entry it
+              known.if-entry-ge2147483648.next self.last.1)
+          (sym same) after in
+    elim known.if-entry-ge2147483648.branch [
+      | inr way ↦ stays way.at-is
+      | inl way ↦
+        elim way.after-if-next-eq0-then-entry-ge2147483648.branch [
+          | inr stay ↦ stays (way.at-is ∙ stay.at-is)
+          | inl home ↦
+            elim home.after-match-starts.branch [
+              | inr off ↦ stays (way.at-is ∙ home.at-is ∙ off.at-is)
+              | inl on ↦
+                let start = known.if-entry-ge2147483648.entry in
+                let quiet : known.if-entry-ge2147483648.next ≡ 0 =
+                    way.next-is ∙ home.if-next-eq0-then-entry-ge2147483648.is in
+                let to_is : known.if-entry-ge2147483648.at ≡ on.skip-at.result = way.at-is ∙ home.at-is ∙ on.at-is in
+                let is_root = root_is self.shift known.root.result known.root.result 0
+                    known.invariant_of-self.unanchored.0
+                    known.root.is refl in
+                let start_is : start ≡ 1 * 2 ^ self.shift =
+                    way.entry-is ∙ home.if-entry-root.is ∙ is_root.1 in
+                let same = known.invariant_of-self.same on.in-Some.field-0 on.in-Some.is in
+                let end_is : known.end-end.result ≡ self.input.end = known.end-end.ensures.value.0 in
+                let skips : (place : ℕ) → known.at.result ≤ place → place < known.if-entry-ge2147483648.at
+                    → IsStart (fold self.ignores_case) self.patterns.1 text self.input.end place → ⊥ =
+                    λ place from to it. on.skip-at.ensures.skips place from (omega only (to, to_is))
+                      (starts_same (sym (ap (λ it. it.0) same)) (sym (ap (λ it. it.1) same))
+                        (sym known.haystack-haystack.ensures.value) (sym end_is) it) in
+                let quiet_there : get_elem? self.out.now (start / 2 ^ self.shift) ≡ some 0 =
+                    ap (λ it. get_elem? self.out.now (it / 2 ^ self.shift)) way.entry-is ∙ way.element-self-out.is
+                    ∙ ap some home.if-next-eq0-then-entry-ge2147483648.is in
+                subst
+                  (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+                    (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now start
+                    known.if-entry-ge2147483648.at it self.last.1)
+                  (sym quiet)
+                  (walk_skips self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+                    (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+                    start known.at.result known.if-entry-ge2147483648.at self.last.1
+                    (subst
+                      (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start
+                        self.input.end (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now start
+                        known.at.result it self.last.1)
+                      quiet after)
+                    (omega only (known.at.is, inside)) start_is quiet_there
+                    (omega only (to_is, on.skip-at.ensures.value.0))
+                    (omega only (to_is, on.skip-at.ensures.value.1, end_is)) skips)
+            ]
+        ]
+    ]
+
+pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-lens :
+    needs.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-lens-goal
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-lens known =
+    let self = known.fields_of-self in
+    let text = self.input.haystack in
+    let small : AreSmall text =
+        subst AreSmall known.haystack-haystack.ensures.value known.haystack-haystack.range-items in
+    omega only
+      (walk_places self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+      (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+          known.walk.row known.walk.at known.walk.next self.last.1 known.walk.invariant known.if-next-eq0-2.is,
+        known.pattern.is)
+
+pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-after :
+    needs.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-after-goal
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next-in_bounds-self-after known =
+    let self = known.fields_of-self in
+    let text = self.input.haystack in
+    let small : AreSmall text =
+        subst AreSmall known.haystack-haystack.ensures.value known.haystack-haystack.range-items in
+    omega only
+      (walk_places self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+      (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+          known.walk.row known.walk.at known.walk.next self.last.1 known.walk.invariant known.if-next-eq0-2.is,
+        known.pattern.is)
+
+pub iter-impl-Iterator-for-FindOverlappingIter-a-h-next-invariant_of-self-2 :
+    needs.iter-impl-Iterator-for-FindOverlappingIter-a-h-next-invariant_of-self-2-goal
+iter-impl-Iterator-for-FindOverlappingIter-a-h-next-invariant_of-self-2 known =
+    let self = known.fields_of-self in
+    let text = self.input.haystack in
+    let small : AreSmall text =
+        subst AreSmall known.haystack-haystack.ensures.value known.haystack-haystack.range-items in
+    let last_is : some (record { pattern = known.walk.next - 1; start =
+        known.walk.at - known.element-self-lens.value; end = known.walk.at }) ≡ known.of-last.result.1 =
+        sym
+          (known.of-last.ensures.value
+            ∙ ap some
+              (known.of-found.ensures.value
+                ∙ ap
+                  (λ it. record {
+                    pattern = it; start = known.walk.at - known.element-self-lens.value; end = known.walk.at
+                  })
+                  known.pattern.is)) in
+    record {
+      unanchored = known.invariant_of-self.unanchored;
+      same = known.invariant_of-self.same;
+      walk =
+        subst
+          (λ it. IsWalk self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+            (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now known.walk.row known.walk.at
+            known.element-self-after.value it)
+          last_is
+          (walk_after self.ignores_case self.patterns.1 self.classes.now text self.input.start self.input.end
+      (2 ^ self.shift) self.table.now self.out.now self.lens.now self.after.now (wide self.shift) small
+            known.walk.row known.walk.at known.walk.next self.last.1 known.walk.invariant known.if-next-eq0-2.is
+            known.element-self-lens.value
+            (ap (get_elem? self.lens.now) (sym known.pattern.is) ∙ known.element-self-lens.is)
+            known.element-self-after.value
+            (ap (get_elem? self.after.now) (sym known.pattern.is) ∙ known.element-self-after.is));
+    }
+
+walk_same : {ignores_case : Bool} {patterns patterns' : List (List ℕ)} {classes haystack : List ℕ}
+    {start end stride : ℕ}
+    {table table' out out' lens lens' after after' : List ℕ} {row row' at at' next : ℕ} {last last' : Option Match}
+    → patterns ≡ patterns' → table ≡ table' → out ≡ out' → lens ≡ lens' → after ≡ after' → row ≡ row' → at ≡ at'
+    → last ≡ last' → IsWalk ignores_case patterns classes haystack start end stride table out lens after row at next
+        last
+    → IsWalk ignores_case patterns' classes haystack start end stride table' out' lens' after' row' at' next last'
+walk_same one two three four five six seven eight walk = rw (one, two, three, four, five, six, seven, eight) at walk
+
+pub iter-impl-FindOverlappingIter-a-h-of-invariant_of-result :
+    needs.iter-impl-FindOverlappingIter-a-h-of-invariant_of-result-goal
+iter-impl-FindOverlappingIter-a-h-of-invariant_of-result known =
+    let self = known.fields_of-searcher in
+    let input = known.args.input in
+    let text = input.haystack in
+    let standard : self.kind ≡ Standard = sym (ap (λ it. it.kind) self.is) ∙ known.requires.0 in
+    let (shift_small, words, ready) = known.invariant_of-searcher.ready in
+    let first =
+        walk_begins self.ignores_case self.patterns.1 self.classes text input.start input.end (2 ^ self.shift)
+            self.table
+          self.out self.lens self.after (wide self.shift)
+              (subst AreSmall known.haystack.ensures.value known.haystack.range-items) words self.depth
+          (subst
+            (λ it. IsReady it (fold self.ignores_case) self.patterns.1 self.classes (2 ^ self.shift) self.table self.out
+              self.depth self.lens words)
+            standard ready)
+          (known.invariant_of-searcher.follow standard) known.end.ensures.value.1 known.if-at-end.next
+          (elim known.if-at-end.branch [
+            | inl way ↦
+                inr (omega only (way.if-at-end.is, known.start-at.ensures.value.0, known.end.ensures.value.0),
+                    way.next-is)
+            | inr way ↦
+                inl
+                  (omega only (way.if-at-end.is, known.start-at.ensures.value.0, known.end.ensures.value.0),
+                    seen 1 known.deref-out.ensures.value way.element-out.is ∙ ap some (sym way.next-is))
+          ]) in
+    record {
+      unanchored = (shift_small, known.requires.1);
+      same = λ it here.
+        known.invariant_of-searcher.same it.now
+          (known.as_ref.ensures.value ∙ ap (λ r. elim r [ some v ↦ some v.now | none ↦ none ]) here)
+        ∙ ap (λ list. (self.ignores_case, list)) (sym (ap (λ it. it.1) known.clone.ensures.value));
+      walk =
+        walk_same {classes = self.classes} {haystack = text} {start = input.start} {end = input.end}
+          {next = known.if-at-end.next} (sym (ap (λ it. it.1) known.clone.ensures.value)) 
+          (sym known.deref.ensures.value) (sym known.deref-out.ensures.value) (sym known.deref-2.ensures.value)
+          (sym known.deref-3.ensures.value)
+          (sym (root_is self.shift known.root.result known.root.result 0 shift_small known.root.is refl).1)
+          (sym known.start-at.ensures.value.0) (sym known.of.ensures.value) first;
+    }

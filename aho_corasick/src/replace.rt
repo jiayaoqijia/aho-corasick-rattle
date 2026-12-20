@@ -1,0 +1,54 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Replacing the matches.
+
+use crate::{AhoCorasick, Match};
+
+impl AhoCorasick {
+    /// The text with each match of `find_iter` replaced by the text that has the pattern's number.
+    ///
+    /// A pattern may be a part of a character. A match that starts or ends inside one stays as it is.
+    pub fn replace_all<B: AsRef<str>>(&self, haystack: &str, replace_with: &[B]) -> String
+        requires { length replace_with.now ≡ length self.now.patterns }
+        ensures {
+            (matches : List specs.Match) × specs.FindsAll self.now (specs.whole haystack.now) None matches
+            × specs.Replaced (specs.CutsChar haystack.now) B-AsStr.as_ref_gives replace_with.now haystack.now 0 matches
+              result
+        }
+    {
+        let mut new = String::with_capacity(haystack.len());
+        let mut done = 0;
+        let mut matches = self.find_iter(haystack);
+        'replace: while let Some(found) = matches.next() {
+            let (start, end) = (found.start(), found.end());
+            if haystack.is_char_boundary(start) && haystack.is_char_boundary(end) {
+                new.push_str(&haystack[done..start]);
+                new.push_str(replace_with[found.pattern().as_usize()].as_ref());
+                done = end;
+            }
+        }
+        new.push_str(&haystack[done..]);
+        new
+    }
+
+    /// As `replace_all`, for any bytes. Each match is replaced.
+    pub fn replace_all_bytes<B: AsRef<[u8]>>(&self, haystack: &[u8], replace_with: &[B]) -> Vec<u8>
+        requires { length replace_with.now ≡ length self.now.patterns }
+        ensures {
+            (matches : List specs.Match) × specs.FindsAll self.now (specs.whole haystack.now) None matches
+            × specs.Replaced (λ _. ⊥) B-AsSlice.as_ref_gives replace_with.now haystack.now 0 matches result
+        }
+    {
+        let mut new = Vec::with_capacity(haystack.len());
+        let mut done = 0;
+        let mut matches = self.find_iter(haystack);
+        'replace: while let Some(found) = matches.next() {
+            new.extend_from_slice(&haystack[done..found.start()]);
+            new.extend_from_slice(replace_with[found.pattern().as_usize()].as_ref());
+            done = found.end();
+        }
+        new.extend_from_slice(&haystack[done..]);
+        new
+    }
+}

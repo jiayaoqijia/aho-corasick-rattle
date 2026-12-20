@@ -1,0 +1,260 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From matches of symbols back to matches of bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Best use Best, Hit, hit_short
+from Rattle.aho_corasick.crate.proofs.Order use IsFirstKind, cover, precedes_both, same_match, same_some
+from Rattle.aho_corasick.specs use Finds, Input, IsMatch, Match, Precedes, fold
+from Rattle.aho_corasick.specs.Automaton use Sorts, class, symbols
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard
+from native.List use
+    drop, drop-drop, drop-take, get_elem?, get_or, length, length-append, length-drop, length-map, length-take_of_le,
+        map-drop,
+    map-take, take, take-append-drop, take-take, take_left
+from native.Nat use min-eq_left
+from std.Bool use Bool
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+cons_same : {a b : ℕ} {x y : List ℕ} → a ≡ b → x ≡ y → a ∷ x ≡ b ∷ y
+cons_same {b} {x} one other = ap (λ it. it ∷ x) one ∙ ap (λ it. b ∷ it) other
+
+-- If two maps tell the same bytes of `text` apart from those of `pattern`, then they agree on whole texts.
+pub both_same : (f g : ℕ → ℕ) (text pattern : List ℕ)
+    → ((i a : ℕ) → get_elem? text i ≡ some a → a < 256)
+    → ((i b : ℕ) → get_elem? pattern i ≡ some b → (a : ℕ) → a < 256 → f a ≡ f b → g a ≡ g b)
+    → map f text ≡ map f pattern
+    → map g text ≡ map g pattern
+both_same f g [] [] _ _ _ = refl
+both_same f g [] (_ ∷ _) _ _ is = absurd (omega only (ap length is))
+both_same f g (_ ∷ _) [] _ _ is = absurd (omega only (ap length is))
+both_same f g (a ∷ text) (b ∷ pattern) small agree is =
+    cons_same (agree 0 b refl a (small 0 a refl) (ap (λ it. get_or it 0 0) is))
+      (both_same f g text pattern (λ i. small (suc i)) (λ i. agree (suc i)) (ap (drop 1) is))
+
+-- ---- Lists
+
+pub mapped_at : (f : List ℕ → List ℕ) (list : List (List ℕ)) (i : ℕ) (w : List ℕ) → get_elem? (map f list) i ≡ some w
+    → (v : List ℕ) × (get_elem? list i ≡ some v) × (w ≡ f v)
+mapped_at _ [] _ w is = absurd (some-ne-none w (sym is))
+mapped_at f (v ∷ list) zero w is = (v, refl, sym (same_some is))
+mapped_at f (_ ∷ list) (suc i) w is = mapped_at f list i w is
+
+pub at_mapped : (f : List ℕ → List ℕ) (list : List (List ℕ)) (i : ℕ) (v : List ℕ) → get_elem? list i ≡ some v
+    → get_elem? (map f list) i ≡ some (f v)
+at_mapped _ [] _ v is = absurd (some-ne-none v (sym is))
+at_mapped f (v ∷ list) zero _ is = ap (λ it. some (f it)) (same_some is)
+at_mapped f (_ ∷ list) (suc i) v is = at_mapped f list i v is
+
+abbrev pub AreSmall : List ℕ → Type 0
+AreSmall text = (i a : ℕ) → get_elem? text i ≡ some a → a < 256
+
+small_drop : (n : ℕ) (text : List ℕ) → AreSmall text → AreSmall (drop n text)
+small_drop zero _ small = small
+small_drop (suc n) [] small = small
+small_drop (suc n) (_ ∷ text) small = small_drop n text (λ i. small (suc i))
+
+small_take : (n : ℕ) (text : List ℕ) → AreSmall text → (i a : ℕ) → get_elem? (take n text) i ≡ some a → a < 256
+small_take zero _ _ _ a is = absurd (some-ne-none a (sym is))
+small_take (suc n) [] small i a is = small i a is
+small_take (suc n) (b ∷ text) small zero a is = small 0 a is
+small_take (suc n) (b ∷ text) small (suc i) a is = small_take n text (λ j. small (suc j)) i a is
+
+cut : (n a len : ℕ) (text : List ℕ) → a + n ≤ len → take n (drop a (take len text)) ≡ take n (drop a text)
+cut n a len text fits =
+    ap (take n) (drop-take a len text) ∙ take-take n (len - a) (drop a text)
+    ∙ ap (λ it. take it (drop a text)) (min-eq_left (omega only (fits)))
+
+-- ---- The order of matches
+
+abbrev pub shifted : ℕ → Match → Match
+shifted by m = record { pattern = m.pattern; start = by + m.start; end = by + m.end }
+
+shifted_precedes : (kind : MatchKind) (by : ℕ) (a b : Match) → Precedes kind a b
+    → Precedes kind (shifted by a) (shifted by b)
+shifted_precedes Standard _ _ _ (inl less) = inl (omega only (less))
+shifted_precedes Standard _ _ _ (inr (same, inl less)) = inr (omega only (same), inl (omega only (less)))
+shifted_precedes Standard _ _ _ (inr (same, inr (start, less))) =
+    inr (omega only (same), inr (omega only (start), less))
+shifted_precedes LeftmostFirst _ _ _ (inl less) = inl (omega only (less))
+shifted_precedes LeftmostFirst _ _ _ (inr (same, less)) = inr (omega only (same), less)
+shifted_precedes LeftmostLongest _ _ _ (inl less) = inl (omega only (less))
+shifted_precedes LeftmostLongest _ _ _ (inr (same, inl less)) = inr (omega only (same), inl (omega only (less)))
+shifted_precedes LeftmostLongest _ _ _ (inr (same, inr (end, less))) =
+    inr (omega only (same), inr (omega only (end), less))
+
+compare : (a b : ℕ) → (a ≡ b) ⊎ (a < b) ⊎ (b < a)
+compare a b = omega
+
+-- Of two matches, one precedes the other, or they are the same.
+pub one_precedes : (kind : MatchKind) (a b : Match) → (a.pattern ≡ b.pattern → a.start ≡ b.start → a.end ≡ b.end)
+    → (b ≡ a) ⊎ Precedes kind a b ⊎ Precedes kind b a
+one_precedes kind a b same_end = go kind (compare a.pattern b.pattern) (compare a.start b.start) (compare a.end b.end)
+  where
+    go : (kind : MatchKind) → (a.pattern ≡ b.pattern) ⊎ (a.pattern < b.pattern) ⊎ (b.pattern < a.pattern)
+        → (a.start ≡ b.start) ⊎ (a.start < b.start) ⊎ (b.start < a.start)
+        → (a.end ≡ b.end) ⊎ (a.end < b.end) ⊎ (b.end < a.end)
+        → (b ≡ a) ⊎ Precedes kind a b ⊎ Precedes kind b a
+    go Standard _ _ (inr (inl less)) = inr (inl (inl less))
+    go Standard _ _ (inr (inr less)) = inr (inr (inl less))
+    go Standard _ (inr (inl less)) (inl end) = inr (inl (inr (end, inl less)))
+    go Standard _ (inr (inr less)) (inl end) = inr (inr (inr (sym end, inl less)))
+    go Standard (inr (inl less)) (inl start) (inl end) = inr (inl (inr (end, inr (start, less))))
+    go Standard (inr (inr less)) (inl start) (inl end) = inr (inr (inr (sym end, inr (sym start, less))))
+    go Standard (inl same) (inl start) (inl end) = inl (sym (same_match same start end))
+    go LeftmostFirst _ (inr (inl less)) _ = inr (inl (inl less))
+    go LeftmostFirst _ (inr (inr less)) _ = inr (inr (inl less))
+    go LeftmostFirst (inr (inl less)) (inl start) _ = inr (inl (inr (start, less)))
+    go LeftmostFirst (inr (inr less)) (inl start) _ = inr (inr (inr (sym start, less)))
+    go LeftmostFirst (inl same) (inl start) (inl end) = inl (sym (same_match same start end))
+    go LeftmostFirst (inl same) (inl start) (inr other) =
+        absurd (elim other [ inl less ↦ omega only (less, same_end same start) | inr less ↦ omega only
+            (less, same_end same start) ])
+    go LeftmostLongest _ (inr (inl less)) _ = inr (inl (inl less))
+    go LeftmostLongest _ (inr (inr less)) _ = inr (inr (inl less))
+    go LeftmostLongest _ (inl start) (inr (inl less)) = inr (inr (inr (sym start, inl less)))
+    go LeftmostLongest _ (inl start) (inr (inr less)) = inr (inl (inr (start, inl less)))
+    go LeftmostLongest (inr (inl less)) (inl start) (inl end) = inr (inl (inr (start, inr (sym end, less))))
+    go LeftmostLongest (inr (inr less)) (inl start) (inl end) = inr (inr (inr (sym start, inr (end, less))))
+    go LeftmostLongest (inl same) (inl start) (inl end) = inl (sym (same_match same start end))
+
+-- ---- Back to bytes
+
+-- The text that a search looks at.
+abbrev pub text_of : List ℕ → Input → List ℕ
+text_of classes input = symbols classes (take (input.end - input.start) (drop input.start input.haystack))
+
+pub text_long : (classes : List ℕ) (input : Input) → input.start ≤ input.end → input.end ≤ length input.haystack
+    → length (text_of classes input) ≡ input.end - input.start
+text_long classes input order fits =
+    length-map (take (input.end - input.start) (drop input.start input.haystack)) (class classes)
+    ∙ length-take_of_le (input.end - input.start) (drop input.start input.haystack)
+      (omega only (length-drop input.start input.haystack, order, fits))
+
+mod _ (kind : MatchKind) (ignores_case : Bool) (classes : List ℕ) (patterns : List (List ℕ))
+    (sorts : Sorts (fold ignores_case) classes patterns) (input : Input) (small : AreSmall input.haystack)
+    (order : input.start ≤ input.end) (fits : input.end ≤ length input.haystack) where
+  -- The symbols at one place of the text are those of the bytes there.
+  there : (n a : ℕ) → a + n ≤ input.end - input.start
+      → take n (drop a (text_of classes input)) ≡ symbols classes (take n (drop (input.start + a) input.haystack))
+  there n a inside =
+      let part : List ℕ = take (input.end - input.start) (drop input.start input.haystack) in
+      ap (take n) (sym (map-drop (class classes) a part)) ∙ sym (map-take (class classes) n (drop a part))
+      ∙ ap (symbols classes)
+        (cut n a (input.end - input.start) (drop input.start input.haystack) inside
+          ∙ ap (take n) (drop-drop a input.start input.haystack))
+
+  small_there : (n a : ℕ) → AreSmall (take n (drop a input.haystack))
+  small_there n a = small_take n (drop a input.haystack) (small_drop a input.haystack small)
+
+  pub to_match : (m : Match) → Hit kind (map (symbols classes) patterns) input.is_anchored (text_of classes input) m
+      → IsMatch (record { kind = kind; ignores_case = ignores_case; patterns = patterns }) input (shifted input.start m)
+  to_match m (w, kept, is_w, ends, short, rest, is, front) =
+      let (pattern, is_pattern, all) = mapped_at (symbols classes) patterns m.pattern w is_w in
+      let long : length w ≡ length pattern = ap length all ∙ length-map pattern (class classes) in
+      let whole : length (text_of classes input) ≡ input.end - input.start = text_long classes input order fits in
+      let inside : m.start + length w ≤ input.end - input.start =
+          omega only (short, whole, ap length is, length-append w rest, length-drop m.start (text_of classes input)) in
+      let same : symbols classes (take (length pattern) (drop (input.start + m.start) input.haystack))
+            ≡ symbols classes pattern =
+          ap (λ it. symbols classes (take it (drop (input.start + m.start) input.haystack))) (sym long)
+          ∙ sym (there (length w) m.start inside) ∙ ap (take (length w)) is ∙ take_left w rest ∙ all in
+      (pattern, is_pattern, omega only (ends, long), omega, omega only (ends, inside, order),
+        both_same (class classes) (fold ignores_case)
+            (take (length pattern) (drop (input.start + m.start) input.haystack)) pattern
+            (small_there (length pattern) (input.start + m.start))
+            (λ i b at a byte. (sorts m.pattern pattern is_pattern i b at a byte).0) same,
+        λ anchored. omega only (front anchored))
+
+  -- Each match has a kept one at the same place, which is the same or precedes it.
+  pub to_hit : (o : Match)
+      → IsMatch (record { kind = kind; ignores_case = ignores_case; patterns = patterns }) input o
+      → (h : Match) × Hit kind (map (symbols classes) patterns) input.is_anchored (text_of classes input) h
+        × ((o ≡ shifted input.start h) ⊎ (IsFirstKind kind × Precedes kind (shifted input.start h) o))
+        × (h.start ≡ o.start - input.start)
+  to_hit o (pattern, is_pattern, ends, after, before, same, front) =
+      let whole : length (text_of classes input) ≡ input.end - input.start = text_long classes input order fits in
+      let (q, kept, w, is_w, rest, all, rank) =
+          cover kind (map (symbols classes) patterns) (suc o.pattern) o.pattern (symbols classes pattern) omega
+            (at_mapped (symbols classes) patterns o.pattern pattern is_pattern) in
+      let found : take (length pattern) (drop (o.start - input.start) (text_of classes input)) ≡ w ++ rest =
+          there (length pattern) (o.start - input.start) (omega only (ends, after, before))
+          ∙ ap (λ it. symbols classes (take (length pattern) (drop it input.haystack))) (omega only (after))
+          ∙ both_same (fold ignores_case) (class classes) (take (length pattern) (drop o.start input.haystack)) pattern
+            (small_there (length pattern) o.start)
+            (λ i b at a byte. (sorts o.pattern pattern is_pattern i b at a byte).1)
+            same
+          ∙ all in
+      let long : length pattern ≡ length w + length rest =
+          sym (length-map pattern (class classes)) ∙ ap length all ∙ length-append w rest in
+      let h : Match = record {
+            pattern = q; start = o.start - input.start; end = o.start - input.start + length w
+          } in
+      (h,
+        (w, kept, is_w, refl, omega only (whole, ends, after, before),
+          rest ++ drop (length pattern) (drop (o.start - input.start) (text_of classes input)),
+          sym (take-append-drop (length pattern) (drop (o.start - input.start) (text_of classes input)))
+            ∙ ap (λ it. it ++ drop (length pattern) (drop (o.start - input.start) (text_of classes input))) found
+            ∙ append_assoc w rest (drop (length pattern) (drop (o.start - input.start) (text_of classes input))),
+          λ anchored. omega only (front anchored)),
+        elim rank [
+          | inl same ↦
+              let full : w ≡ symbols classes pattern =
+                  same_some
+                    (sym is_w ∙ ap (get_elem? (map (symbols classes) patterns)) same
+                      ∙ at_mapped (symbols classes) patterns o.pattern pattern is_pattern) in
+              inl
+                (same_match (sym same) (omega only (after))
+                  (omega only (ends, after, ap length full, length-map pattern (class classes))))
+          | inr (first_kind, less) ↦ inr (first_kind, first_wins kind first_kind h less refl)
+        ], refl)
+    where
+      first_wins : (kind : MatchKind) → IsFirstKind kind → (h : Match) → h.pattern < o.pattern
+          → h.start ≡ o.start - input.start → Precedes kind (shifted input.start h) o
+      first_wins Standard never _ _ _ = absurd never
+      first_wins LeftmostLongest never _ _ _ = absurd never
+      first_wins LeftmostFirst _ h less start = inr (omega only (start, after), less)
+
+  pub finish_none : Best kind (map (symbols classes) patterns) input.is_anchored (text_of classes input)
+        (length (text_of classes input) + 1) none
+      → Finds (record { kind = kind; ignores_case = ignores_case; patterns = patterns }) input none
+  finish_none nothing o is_match =
+      let (h, hit, _, _) = to_hit o is_match in
+      nothing h (omega only (hit_short (text_of classes input) h hit)) hit
+
+  pub finish_some : (m : Match)
+      → Best kind (map (symbols classes) patterns) input.is_anchored (text_of classes input)
+        (length (text_of classes input) + 1) (some m)
+      → Finds (record { kind = kind; ignores_case = ignores_case; patterns = patterns }) input
+        (some (shifted input.start m))
+  finish_some m (_, is_hit, best) =
+      (to_match m is_hit, λ o is_match.
+        let (h, hit, rank, _) = to_hit o is_match in
+        elim (one_precedes kind m h (same_end h hit)) [
+          | inl same ↦
+              elim rank [
+                | inl is ↦ inl (is ∙ ap (shifted input.start) same)
+                | inr (_, less) ↦ inr (subst (λ it. Precedes kind (shifted input.start it) o) same less)
+              ]
+          | inr (inl less) ↦
+              let first : Precedes kind (shifted input.start m) (shifted input.start h) =
+                  shifted_precedes kind input.start m h less in
+              elim rank [
+                | inl is ↦ inr (subst (Precedes kind (shifted input.start m)) (sym is) first)
+                | inr (_, then) ↦
+                    inr (precedes_both kind (shifted input.start m) (shifted input.start h) o first then)
+              ]
+          | inr (inr less) ↦
+              absurd (best h (omega only (hit_short (text_of classes input) h hit)) hit less)
+        ])
+    where
+      same_end : (h : Match) → Hit kind (map (symbols classes) patterns) input.is_anchored (text_of classes input) h
+          → m.pattern ≡ h.pattern → m.start ≡ h.start → m.end ≡ h.end
+      same_end h hit same start =
+          let words : is_hit.0 ≡ hit.0 =
+              same_some (sym is_hit.2 ∙ ap (get_elem? (map (symbols classes) patterns)) same ∙ hit.2) in
+          omega only (is_hit.3, hit.3, start, ap length words)

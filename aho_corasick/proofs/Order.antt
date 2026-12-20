@@ -1,0 +1,153 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Precedes` is an order, and the patterns that a search may leave out.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.aho_corasick.specs use Match, Precedes, Then
+from Rattle.aho_corasick.specs.Automaton use Hides, Kept
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard
+from RattleGenerated.Prelude use ⊤
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from native.List use get_elem?, length, length-append
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub then_then : {a b c : ℕ} {P Q R : Type 0} → (P → Q → R) → Then a b P → Then b c Q → Then a c R
+then_then _ (inl one) (inl two) = inl omega
+then_then _ (inl one) (inr (two, _)) = inl (omega only (one, two))
+then_then _ (inr (one, _)) (inl two) = inl (omega only (one, two))
+then_then both (inr (one, p)) (inr (two, q)) = inr (one ∙ two, both p q)
+
+pub precedes_both : (kind : MatchKind) (a b c : Match) → Precedes kind a b → Precedes kind b c → Precedes kind a c
+precedes_both Standard _ _ _ one two = then_then (then_then (λ p q. omega only (p, q))) one two
+precedes_both LeftmostFirst _ _ _ one two = then_then (λ p q. omega only (p, q)) one two
+precedes_both LeftmostLongest _ _ _ one two =
+    then_then (λ p q. longest p q) one two
+  where
+    longest : {a b c d e f : ℕ} → Then b a (d < e) → Then c b (e < f) → Then c a (d < f)
+    longest (inl one) (inl two) = inl omega
+    longest (inl one) (inr (two, _)) = inl (omega only (one, two))
+    longest (inr (one, _)) (inl two) = inl (omega only (one, two))
+    longest (inr (one, p)) (inr (two, q)) = inr (two ∙ one, omega only (p, q))
+
+pub same_match : {a b : Match} → a.pattern ≡ b.pattern → a.start ≡ b.start → a.end ≡ b.end → a ≡ b
+same_match {b} p s e =
+    ap (λ it. record { pattern = it; start = _; end = _ }) p
+    ∙ ap (λ it. record { pattern = b.pattern; start = it; end = _ }) s
+    ∙ ap (λ it. record { pattern = b.pattern; start = b.start; end = it }) e
+
+pub same_some : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+same_some {A} {a} is = ap (λ it. or it) is
+  where
+    or : Option A → A
+    or none = a
+    or (some it) = it
+
+-- ---- Beginnings
+
+pub front : (w text : List ℕ) → ((rest : List ℕ) × (text ≡ w ++ rest)) ⊎ ((rest : List ℕ) → text ≡ w ++ rest → ⊥)
+front [] text = inl (text, refl)
+front (x ∷ w) [] = inr (λ rest is. absurd (omega only (ap length is)))
+front (x ∷ w) (y ∷ text) =
+    elim (same_or_not x y) [
+      | inr other ↦ inr (λ rest is. other (sym (head_is is)))
+      | inl same ↦
+          elim (front w text) [
+            | inl (rest, is) ↦ inl (rest, ap (λ it. y ∷ it) is ∙ ap (λ it. it ∷ (w ++ rest)) (sym same))
+            | inr never ↦ inr (λ rest is. never rest (tail_is is))
+          ]
+    ]
+  where
+    head_is : {rest : List ℕ} → y ∷ text ≡ x ∷ (w ++ rest) → y ≡ x
+    head_is is = ap (λ it. first it) is
+      where
+        first : List ℕ → ℕ
+        first [] = y
+        first (it ∷ _) = it
+    tail_is : {rest : List ℕ} → y ∷ text ≡ x ∷ (w ++ rest) → text ≡ w ++ rest
+    tail_is is = ap (λ it. tail it) is
+      where
+        tail : List ℕ → List ℕ
+        tail [] = []
+        tail (_ ∷ it) = it
+
+-- ---- Patterns that can't win
+
+hides_or_not : (patterns : List (List ℕ)) (q p : ℕ) → Hides patterns q p ⊎ (Hides patterns q p → ⊥)
+hides_or_not patterns q p = go (get_elem? patterns q) (get_elem? patterns p) refl refl
+  where
+    go : (one other : Option (List ℕ)) → get_elem? patterns q ≡ one → get_elem? patterns p ≡ other
+        → Hides patterns q p ⊎ (Hides patterns q p → ⊥)
+    go none _ is _ = inr (λ (w, c, rest, one, other). absurd (none-ne-some w (sym is ∙ one)))
+    go (some _) none _ is = inr (λ (w, c, rest, one, other). absurd (none-ne-some (w ++ (c ∷ rest)) (sym is ∙ other)))
+    go (some w) (some text) one other =
+        elim (front w text) [
+          | inl ([], is) ↦
+              inr
+                (λ (v, c, rest, this, that).
+                  let same : w ≡ v = same_some (sym one ∙ this) in
+                  let long : text ≡ v ++ (c ∷ rest) = same_some (sym other ∙ that) in
+                  absurd
+                    (omega only
+                      (ap length long, ap length same, ap length is, length-append w [], length-append v (c ∷ rest))))
+          | inl (c ∷ rest, is) ↦ inl (w, c, rest, one, other ∙ ap some is)
+          | inr never ↦
+              inr
+                (λ (v, c, rest, this, that).
+                  never (c ∷ rest)
+                    (same_some (sym other ∙ that) ∙ ap (λ it. it ++ (c ∷ rest)) (sym (same_some (sym one ∙ this)))))
+        ]
+
+hidden_or_not : (patterns : List (List ℕ)) (p n : ℕ)
+    → ((q : ℕ) × (q < n) × Hides patterns q p) ⊎ ((q : ℕ) → q < n → Hides patterns q p → ⊥)
+hidden_or_not _ _ zero = inr (λ q less _. absurd omega)
+hidden_or_not patterns p (suc n) =
+    elim (hidden_or_not patterns p n) [
+      | inl (q, before, hides) ↦ inl (q, omega only (before), hides)
+      | inr never ↦
+          elim (hides_or_not patterns n p) [
+            | inl hides ↦ inl (n, omega, hides)
+            | inr not ↦
+                inr
+                  (λ q before hides.
+                    elim (same_or_not q n) [
+                      | inl same ↦ not (subst (λ it. Hides patterns it p) same hides)
+                      | inr other ↦ never q (omega only (before, other)) hides
+                    ])
+          ]
+    ]
+
+-- Each pattern starts with one that is kept, which is the same one or an earlier one.
+abbrev pub IsFirstKind : MatchKind → Type 0
+IsFirstKind LeftmostFirst = ⊤
+IsFirstKind Standard = ⊥
+IsFirstKind LeftmostLongest = ⊥
+
+pub cover : (kind : MatchKind) (patterns : List (List ℕ)) (n p : ℕ) (text : List ℕ) → p < n
+    → get_elem? patterns p ≡ some text
+    → (q : ℕ) × Kept kind patterns q × (w : List ℕ) × (get_elem? patterns q ≡ some w) × (rest : List ℕ)
+      × (text ≡ w ++ rest) × ((q ≡ p) ⊎ (IsFirstKind kind × (q < p)))
+cover Standard _ _ p text _ word = (p, tt, text, word, [], sym (append-nil text), inl refl)
+cover LeftmostLongest _ _ p text _ word = (p, tt, text, word, [], sym (append-nil text), inl refl)
+cover LeftmostFirst patterns zero p text less _ = absurd omega
+cover LeftmostFirst patterns (suc n) p text before word =
+    elim (hidden_or_not patterns p p) [
+      | inr never ↦ (p, never, text, word, [], sym (append-nil text), inl refl)
+      | inl (q, less, (w, c, rest, one, other)) ↦
+          further q less w c rest other (cover LeftmostFirst patterns n q w (omega only (before, less)) one)
+    ]
+  where
+    further : (q : ℕ) → q < p → (w : List ℕ) (c : ℕ) (rest : List ℕ) → get_elem? patterns p ≡ some (w ++ (c ∷ rest))
+        → (r : ℕ) × Kept LeftmostFirst patterns r × (v : List ℕ) × (get_elem? patterns r ≡ some v) × (more : List ℕ)
+          × (w ≡ v ++ more) × ((r ≡ q) ⊎ (⊤ × (r < q)))
+        → (r : ℕ) × Kept LeftmostFirst patterns r × (v : List ℕ) × (get_elem? patterns r ≡ some v) × (more : List ℕ)
+          × (text ≡ v ++ more) × ((r ≡ p) ⊎ (⊤ × (r < p)))
+    further q less w c rest other (r, kept, v, this, more, is, order) =
+        (r, kept, v, this, more ++ (c ∷ rest),
+          same_some (sym word ∙ other) ∙ ap (λ it. it ++ (c ∷ rest)) is ∙ append_assoc v more (c ∷ rest),
+          inr
+            (tt,
+              elim order [ inl same ↦ omega only (same, less) | inr (_, before) ↦ omega only (before, less) ]))

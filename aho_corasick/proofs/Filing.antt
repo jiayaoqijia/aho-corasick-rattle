@@ -1,0 +1,251 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The tables have a bit for each pattern, wherever the pattern may be in a text.
+mod Filing where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Lanes use at_cut, at_map
+from Rattle.aho_corasick.crate.proofs.Symbols use AreSmall
+from Rattle.aho_corasick.specs use fold
+from Rattle.aho_corasick.specs.Starting use
+    AreCut, AreFiled, Filed, Grows, Has, IsFiled, IsOnly, IsOpen, MayEight, MayOne, MaySixteen, Says
+from Rattle.aho_corasick.types use prefilter-Eight, prefilter-One, prefilter-Sixteen
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from native.Bits use test_bit, test_bit-two-pow-sub-one
+from native.List use drop, elements, get_elem?, get_or, get_or-drop, get_or-take, length, lengths, set, take
+from std.Bool use Bool, false, true
+from std.List use List, map
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Nothing is taken out of the tables
+
+pub says_on : (low high low' high' : List ℕ) (at byte bit : ℕ) → Grows low low' → Grows high high'
+    → Says low high at byte bit → Says low' high' at byte bit
+says_on low high low' high' at byte bit lows highs says half below =
+    (lows (at + 16 * half + byte % 16) bit (says half below).0,
+      highs (at + 16 * half + byte / 16) bit (says half below).1)
+
+pub open_on : (low high low' high' : List ℕ) (count : ℕ) → Grows low low' → Grows high high'
+    → IsOpen low high count → IsOpen low' high' count
+open_on low high low' high' count lows highs is base j byte bit one two three four five =
+    says_on low high low' high' (base + 32 * j) byte bit lows highs (is base j byte bit one two three four five)
+
+pub filed_on : (f : ℕ → ℕ) (pattern low high low' high' : List ℕ) (base bit count : ℕ) → Grows low low'
+    → Grows high high'
+    → Filed f pattern low high base bit count → Filed f pattern low' high' base bit count
+filed_on f pattern low high low' high' base bit count lows highs is j byte one two three =
+    says_on low high low' high' (base + 32 * j) byte bit lows highs (is j byte one two three)
+
+pub all_filed_on : (f : ℕ → ℕ) (patterns : List (List ℕ)) (low high low' high' : List ℕ) (is_wide : Bool) (below : ℕ)
+    → Grows low low' → Grows high high'
+    → AreFiled f patterns low high is_wide below → AreFiled f patterns low' high' is_wide below
+all_filed_on f patterns low high low' high' is_wide below lows highs is p pattern less here =
+    let (group, small, narrow, filed) = is p pattern less here in
+    (group, small, narrow,
+      filed_on f pattern low high low' high' (128 * (group / 8)) (group % 8) 4 lows highs filed)
+
+-- ---- The places that shorter patterns don't have
+
+abbrev pub Full : (list : List ℕ) (from to : ℕ) → Type 0
+Full list from to = (k : ℕ) → from ≤ k → k < to → (get_or list k 0 ≡ 255) × (get_or list (k + 128) 0 ≡ 255)
+
+pub filled : (list new : List ℕ) (from i : ℕ) → length list ≡ 256 → i < 128 → Full list from i
+    → new ≡ set (set list i 255) (i + 128) 255 → Full new from (suc i)
+filled list new from i long small full new_is k after below =
+    let order : (k < i) ⊎ (k ≡ i) = omega only below in
+    let one : get_or (set (set list i 255) (i + 128) 255) k 0 ≡ 255 =
+        elim order [
+          | inl less ↦ grind only (elements, lengths, (full k after less).0, less, small, long)
+          | inr same ↦ grind only (elements, lengths, same, small, long)
+        ] in
+    let two : get_or (set (set list i 255) (i + 128) 255) (k + 128) 0 ≡ 255 =
+        elim order [
+          | inl less ↦ grind only (elements, lengths, (full k after less).1, less, small, long)
+          | inr same ↦ grind only (elements, lengths, same, small, long)
+        ] in
+    (ap (λ it. get_or it k 0) new_is ∙ one, ap (λ it. get_or it (k + 128) 0) new_is ∙ two)
+
+full_bit : (list : List ℕ) (i bit : ℕ) → get_or list i 0 ≡ 255 → bit < 8 → test_bit (get_or list i 0) bit ≡ true
+full_bit list i bit is small =
+    ap (λ it. test_bit it bit) is ∙ test_bit-two-pow-sub-one 8 bit ∙ grind only small
+
+pub opened : (low high : List ℕ) (count i : ℕ) → 128 ≤ i → Full low (32 * count) i → Full high (32 * count) i
+    → IsOpen low high count
+opened low high count i all lows highs base j byte bit which after four small bits half below =
+    let under = 32 * j + 16 * half + byte % 16 in
+    let over = 32 * j + 16 * half + byte / 16 in
+    let under_low : 32 * count ≤ under = omega in
+    let over_low : 32 * count ≤ over = omega in
+    let under_high : under < i = omega in
+    let over_high : over < i = omega in
+    let l = lows under under_low under_high in
+    let h = highs over over_low over_high in
+    elim which [
+      | inl front ↦
+        let a : base + 32 * j + 16 * half + byte % 16 ≡ under = omega only front in
+        let b : base + 32 * j + 16 * half + byte / 16 ≡ over = omega only front in
+        (full_bit low (base + 32 * j + 16 * half + byte % 16) bit (ap (λ k. get_or low k 0) a ∙ l.0) bits,
+          full_bit high (base + 32 * j + 16 * half + byte / 16) bit (ap (λ k. get_or high k 0) b ∙ h.0) bits)
+      | inr back ↦
+        let a : base + 32 * j + 16 * half + byte % 16 ≡ under + 128 = omega only back in
+        let b : base + 32 * j + 16 * half + byte / 16 ≡ over + 128 = omega only back in
+        (full_bit low (base + 32 * j + 16 * half + byte % 16) bit (ap (λ k. get_or low k 0) a ∙ l.1) bits,
+          full_bit high (base + 32 * j + 16 * half + byte / 16) bit (ap (λ k. get_or high k 0) b ∙ h.1) bits)
+    ]
+
+-- ---- One more place of a pattern
+
+-- A byte counts as `c` only if it is the folded `c`, or the capital letter for it.
+pub fold_back : (ignores_case : Bool) (b f : ℕ) → fold ignores_case b ≡ f
+    → (b ≡ f) ⊎ ((ignores_case ≡ true) × (97 ≤ f) × (f ≤ 122) × (b ≡ f - 32))
+fold_back false b f is = inl is
+fold_back true b f is =
+    let cases : ((65 ≤ b) × (b ≤ 90)) ⊎ ((b < 65) ⊎ (90 < b)) = omega in
+    elim cases [
+      | inl (from, to) ↦
+        let same : b + 32 ≡ f = grind only (is, from, to) in
+            inr (refl, omega only (same, from), omega only (same, to), omega only (same))
+      | inr other ↦ inl (grind only (is, other))
+    ]
+
+pub one_place : (ignores_case : Bool) (pattern low high low' high' : List ℕ) (base bit j c f : ℕ)
+    → Grows low low' → Grows high high'
+    → Filed (fold ignores_case) pattern low high base bit j
+    → get_elem? pattern j ≡ some c → f ≡ fold ignores_case c
+    → Says low' high' (base + 32 * j) f bit
+    → ((ignores_case ≡ true) → 97 ≤ f → f ≤ 122 → Says low' high' (base + 32 * j) (f - 32) bit)
+    → Filed (fold ignores_case) pattern low' high' base bit (suc j)
+one_place ignores_case pattern low high low' high' base bit j c f lows highs filed here f_is says capital k byte below
+    small
+    same =
+    let order : (k < j) ⊎ (k ≡ j) = omega only below in
+    elim order [
+      | inl less ↦ filed_on (fold ignores_case) pattern low high low' high' base bit j lows highs filed k byte less
+          small same
+      | inr is ↦
+        let folds : fold ignores_case byte ≡ f = same c (ap (get_elem? pattern) is ∙ here) ∙ sym f_is in
+        let there : Says low' high' (base + 32 * j) byte bit =
+            elim (fold_back ignores_case byte f folds) [
+              | inl exact ↦ subst (λ it. Says low' high' (base + 32 * j) it bit) (sym exact) says
+              | inr (ignores, from, to, exact) ↦
+                subst (λ it. Says low' high' (base + 32 * j) it bit) (sym exact) (capital ignores from to)
+            ] in
+        subst (λ it. Says low' high' (base + 32 * it) byte bit) (sym is) there
+    ]
+
+-- A whole pattern.
+pub one_filed : (f : ℕ → ℕ) (patterns : List (List ℕ)) (pattern low high : List ℕ) (is_wide : Bool)
+    (group table count p : ℕ)
+    → group < 16 → (is_wide ≡ false → group < 8) → table ≡ 128 * (group / 8)
+    → IsOpen low high count → AreFiled f patterns low high is_wide p
+    → Filed f pattern low high table (group % 8) count
+    → get_elem? patterns p ≡ some pattern
+    → AreFiled f patterns low high is_wide (suc p)
+one_filed f patterns pattern low high is_wide group table count p small narrow table_is is_open before filed here q w
+    below
+    there =
+    let order : (q < p) ⊎ (q ≡ p) = omega only below in
+    elim order [
+      | inl less ↦ before q w less there
+      | inr same ↦
+        let is : pattern ≡ w = cc only (here, there, ap (get_elem? patterns) same) in
+        let whole : Filed f pattern low high (128 * (group / 8)) (group % 8) 4 =
+            λ j byte four byte_small folds.
+              let which : (j < count) ⊎ (count ≤ j) = omega only in
+              elim which [
+                | inl inside ↦
+                  subst (λ it. Says low high (it + 32 * j) byte (group % 8)) table_is
+                      (filed j byte inside byte_small folds)
+                | inr after ↦
+                  is_open (128 * (group / 8)) j byte (group % 8) (omega only small) after four byte_small omega
+              ] in
+        (group, small, narrow, subst (λ it. Filed f it low high (128 * (group / 8)) (group % 8) 4) is whole)
+    ]
+
+-- ---- Where a pattern starts, some table says so
+
+mod _ (ignores_case : Bool) (patterns : List (List ℕ)) (text : List ℕ) (end at p : ℕ) (w : List ℕ)
+    (here : get_elem? patterns p ≡ some w) (ends : at + length w ≤ end) (inside : end ≤ length text)
+    (same : map (fold ignores_case) (take (length w) (drop at text)) ≡ map (fold ignores_case) w)
+    (small : AreSmall text) (near : at + 3 < end) where
+  -- The byte at place `j` of the pattern, if it has that place.
+  byte_there : (j : ℕ) → j < 4
+      → (byte : ℕ) × (get_elem? text (at + j) ≡ some byte) × (byte < 256)
+        × ((c : ℕ) → get_elem? w j ≡ some c → fold ignores_case byte ≡ fold ignores_case c)
+  byte_there j four =
+      let (byte, is) = has_some text (at + j) (omega only (four, near, inside)) in
+      (byte, is, small (at + j) byte is, λ c c_at.
+        let below : j < length w = at_bound w j c_at in
+        let one : get_elem? (map (fold ignores_case) (take (length w) (drop at text))) j ≡ some (fold ignores_case byte)
+            =
+            at_map (fold ignores_case) (take (length w) (drop at text)) j (at_cut text at (length w) j below is) in
+        let two : get_elem? (map (fold ignores_case) w) j ≡ some (fold ignores_case c) =
+            at_map (fold ignores_case) w j c_at in
+        cc only (one, two, ap (λ it. get_elem? it j) same))
+
+  mod _ (low high : List ℕ) (base bit : ℕ) (filed : Filed (fold ignores_case) w low high base bit 4) where
+    has_at : (start j : ℕ) → j < 4 → start ≡ base + 32 * j
+        → Has (record { low = take 32 (drop start low); high = take 32 (drop start high) }) text (at + j) bit
+    has_at start j four start_is =
+        let (byte, is, byte_small, folds) = byte_there j four in
+        let says = filed j byte four byte_small folds in
+        (byte, is, λ half below.
+          let under = 16 * half + byte % 16 in
+          let over = 16 * half + byte / 16 in
+          let l : get_or (take 32 (drop start low)) (0 + 16 * half + byte % 16) 0
+              ≡ get_or low (base + 32 * j + 16 * half + byte % 16) 0 =
+              get_or-take 32 (drop start low) (0 + 16 * half + byte % 16) 0 omega
+              ∙ get_or-drop start low (0 + 16 * half + byte % 16) 0
+                  ∙ ap (λ k. get_or low k 0) (omega only (start_is)) in
+          let h : get_or (take 32 (drop start high)) (0 + 16 * half + byte / 16) 0
+              ≡ get_or high (base + 32 * j + 16 * half + byte / 16) 0 =
+              get_or-take 32 (drop start high) (0 + 16 * half + byte / 16) 0 omega
+              ∙ get_or-drop start high (0 + 16 * half + byte / 16) 0
+                  ∙ ap (λ k. get_or high k 0) (omega only (start_is)) in
+          (ap (λ it. test_bit it bit) l ∙ (says half below).0, ap (λ it. test_bit it bit) h ∙ (says half below).1))
+
+    eight_has : (tables : prefilter-Eight) → AreCut low high base tables → MayEight tables text at
+    eight_has tables cut =
+        (bit,
+          subst (λ it. (Has it.a text at bit) × (Has it.b text (at + 1) bit) × (Has it.c text (at + 2) bit)
+              × (Has it.d text (at + 3) bit))
+            (sym cut)
+            (subst (λ k. Has (record { low = take 32 (drop base low); high = take 32 (drop base high) }) text k bit)
+                (omega only) (has_at base 0 omega omega),
+              has_at (base + 32) 1 omega omega, has_at (base + 64) 2 omega omega, has_at (base + 96) 3 omega omega))
+
+  mod _ (low high : List ℕ) (is_wide : Bool) (filed : IsFiled (fold ignores_case) w low high is_wide) where
+    pub in_eight : is_wide ≡ false → (tables : prefilter-Eight) → AreCut low high 0 tables → MayEight tables text at
+    in_eight narrow tables cut =
+        let (group, _, less, is) = filed in
+        let first : 128 * (group / 8) ≡ 0 = omega only (less narrow) in
+        eight_has low high 0 (group % 8) (subst (λ it. Filed (fold ignores_case) w low high it (group % 8) 4) first is)
+          tables cut
+
+    pub in_sixteen : (tables : prefilter-Sixteen) → AreCut low high 0 tables.first → AreCut low high 128 tables.second
+        → MaySixteen tables text at
+    in_sixteen tables one two =
+        let (group, less, _, is) = filed in
+        let which : (128 * (group / 8) ≡ 0) ⊎ (128 * (group / 8) ≡ 128) = omega only less in
+        elim which [
+          | inl first ↦
+            inl
+              (eight_has low high 0 (group % 8)
+                (subst (λ it. Filed (fold ignores_case) w low high it (group % 8) 4) first is) tables.first one)
+          | inr second ↦
+            inr
+              (eight_has low high 128 (group % 8)
+                (subst (λ it. Filed (fold ignores_case) w low high it (group % 8) 4) second is) tables.second two)
+        ]
+
+  pub in_one : (one : prefilter-One) → IsOnly (fold ignores_case) patterns one → MayOne one text at
+  in_one one (exact, only_is) =
+      let (first, fourth) = only_is p w here in
+      let (a, a_at, _, a_folds) = byte_there 0 omega in
+      let (b, b_at, _, b_folds) = byte_there 3 omega in
+      let start : at + 0 ≡ at = omega only in
+      (ap (get_elem? text) (sym start) ∙ a_at ∙ ap some (exact a one.first (a_folds one.first first)),
+        b_at ∙ ap some (exact b one.fourth (b_folds one.fourth fourth)))

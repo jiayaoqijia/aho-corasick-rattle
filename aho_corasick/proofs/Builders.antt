@@ -1,0 +1,372 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `builder.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Builders {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.crate.proofs.Overlapping use all_after, fail_in, home_in
+from Rattle.aho_corasick.crate.proofs.Packing use
+    at_most_512, fits, in_half, is_ready, marked, unmarked, limits, names_state, one_entry, one_length_more, place_is,
+    total_drop
+from Rattle.aho_corasick.crate.proofs.Rows use seen
+from Rattle.aho_corasick.specs use AreBytes, FailsIfLarge, Searcher, TooLarge, fold, total
+from Rattle.aho_corasick.specs.Automaton use AreAfter, Deep, Files, Follower, IsMachine, IsReady, IsTrie, Packs, Sorts,
+    as_symbols, symbols
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard, trie-Trie
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, same_or_not
+from Rattle.core.specs.Traits.Clone use all_equal
+from native.List use drop, get_elem?, length, length-append, length-map, length-set, set
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Packing
+
+pub builder-pack-in_bounds-out : needs.builder-pack-in_bounds-out-goal
+builder-pack-in_bounds-out known =
+    known.requires.states known.loop-i.i known.element-table.value
+      (sym (known.loop-i.invariant.2 known.loop-i.i omega) ∙ known.element-table.is)
+
+pub builder-pack-overflow_add-table : needs.builder-pack-overflow_add-table-goal
+builder-pack-overflow_add-table known =
+    let t = known.element-table.value in
+    let small : t < length known.args.out.now =
+        known.requires.states known.loop-i.i t
+          (sym (known.loop-i.invariant.2 known.loop-i.i omega) ∙ known.element-table.is) in
+    omega only
+      (place_is (length known.args.out.now) t known.args.shift known.place.result small known.requires.unnamed-1.1
+        known.place.is, in_half (length known.args.out.now) t known.args.shift small known.requires.unnamed-1.1)
+
+pub builder-pack-loop-i-preserved : needs.builder-pack-loop-i-preserved-goal
+builder-pack-loop-i-preserved known =
+    let t = known.element-table.value in
+    let e = known.after-if-t-eq0.value in
+    let i = known.loop-i.i in
+    let out = known.args.out.now in
+    let stride = 2 ^ known.args.shift in
+    let (long, before, rest) = known.loop-i.invariant in
+    let here : get_elem? known.args.table.old i ≡ some t = sym (rest i omega) ∙ known.element-table.is in
+    let small : t < length out = known.requires.states i t here in
+    let packs : Packs out stride t e =
+        let place : known.place.result ≡ t * stride =
+            place_is (length out) t known.args.shift known.place.result small known.requires.unnamed-1.1
+                known.place.is in
+        elim known.after-if-t-eq0.branch [
+          | inl way ↦ marked out stride t known.place.result e place way.value-is
+          | inr way ↦
+              unmarked out stride t known.place.result e place way.value-is way.if-t-eq0.is
+                (way.element-out.value, way.element-out.is, way.if-out-ne0.is)
+        ] in
+    let (done, left) =
+        one_entry out stride t e i known.args.table.old known.loop-i.table (set known.loop-i.table i e) here
+          (omega only (known.loop-i-test.is, known.len.ensures.value)) refl packs before rest in
+    (length-set known.loop-i.table i e ∙ long,
+      λ j u less. done j u (omega only (less, known.i.is)), λ j more. left j (omega only (more, known.i.is)))
+
+pub builder-pack-returns : needs.builder-pack-returns-goal
+builder-pack-returns known =
+    let (long, before, _) = known.loop-i.invariant in
+    (ap length known.end-table ∙ long, λ i t there.
+      let (e, entry, packs) =
+          before i t
+            (omega only
+              (at_bound known.args.table.old i there, long, known.loop-i-test.is, known.len.ensures.value))
+            there in
+      (e, ap (λ it. get_elem? it i) known.end-table ∙ entry, packs))
+
+-- ---- Building
+
+-- All texts have been copied.
+all_copied : {T : Type 0} (gives : T → List ℕ → Type 0) (texts : List T) (lists : List (List ℕ)) (copied : ℕ)
+    → length texts ≤ copied → copied ≤ length texts → length lists ≡ copied
+    → ((i : ℕ) (text : T) → i < copied → get_elem? texts i ≡ some text
+      → (bytes : List ℕ) × (get_elem? lists i ≡ some bytes) × gives text bytes)
+    → AreBytes gives texts lists
+all_copied gives texts lists copied all less long before =
+    (omega only (all, less, long), λ i text there. before i text (omega only (at_bound texts i there, all)) there)
+
+pub builder-impl-AhoCorasickBuilder-build-copy-preserved :
+    needs.builder-impl-AhoCorasickBuilder-build-copy-preserved-goal
+builder-impl-AhoCorasickBuilder-build-copy-preserved g known =
+    let (less, long, before) = known.copy.invariant in
+    let lists = known.copy.lists in
+    let list = known.from.result in
+    let at = known.copy.copied in
+    let next : known.copied.result ≡ at + 1 = known.copied.is in
+    (omega only (next, known.copy-test.is, known.len-2.ensures.value),
+      ap length known.push.ensures.value ∙ length-append lists [ list ] ∙ omega only (long, next),
+      λ i text early there.
+        elim (same_or_not i at) [
+          | inl same ↦
+              (list, ap (λ it. get_elem? it i) known.push.ensures.value
+                ∙ ap (get_elem? (lists ++ [ list ])) (same ∙ sym long) ∙ at_end lists list,
+                subst (g.P-AsSlice.as_ref_gives text)
+                  (sym
+                    (all_equal {A = ℕ} (λ _ _ equal. equal) known.as_ref.result.now known.from.result
+                        known.from.ensures.value))
+                  (subst (λ it. g.P-AsSlice.as_ref_gives it known.as_ref.result.now)
+                    (same_some
+                      (sym known.element-patterns.is ∙ ap (get_elem? known.args.patterns.now) (sym same) ∙ there))
+                    known.as_ref.ensures.value))
+          | inr other ↦
+              let (bytes, entry, also) = before i text (omega only (early, next, other)) there in
+              (bytes, ap (λ it. get_elem? it i) known.push.ensures.value
+                ∙ at_front lists [ list ] i (omega only (early, next, other, long)) ∙ entry, also)
+        ])
+
+pub builder-impl-AhoCorasickBuilder-build-returns : needs.builder-impl-AhoCorasickBuilder-build-returns-goal
+builder-impl-AhoCorasickBuilder-build-returns g known made is =
+    let (less, long, before) = known.copy.invariant in
+    let same = known.build_from.ensures.value made is in
+    (ap (λ it. it.kind) same, ap (λ it. it.ignores_case) same,
+      subst (AreBytes g.P-AsSlice.as_ref_gives known.args.patterns.now) (sym (ap (λ it. it.patterns) same))
+        (all_copied g.P-AsSlice.as_ref_gives known.args.patterns.now known.copy.lists known.copy.copied
+          (omega only (known.copy-test.is, known.len-2.ensures.value)) less long before))
+
+pub builder-impl-AhoCorasickBuilder-build-returns-clause-error :
+    needs.builder-impl-AhoCorasickBuilder-build-returns-clause-error-goal
+builder-impl-AhoCorasickBuilder-build-returns-clause-error g known =
+    let (less, long, before) = known.copy.invariant in
+    fails g.P-AsSlice.as_ref_gives known.args.patterns.now known.copy.lists known.build_from.result
+      (all_copied g.P-AsSlice.as_ref_gives known.args.patterns.now known.copy.lists known.copy.copied
+        (omega only (known.copy-test.is, known.len-2.ensures.value)) less long before)
+      known.build_from.ensures.error
+  where
+    fails : {T E : Type 0} (gives : T → List ℕ → Type 0) (texts : List T) (lists : List (List ℕ))
+        (result : Result Searcher E)
+        → AreBytes gives texts lists → ((error : E) → result ≡ Err error → TooLarge lists)
+        → FailsIfLarge gives texts result
+    fails gives texts lists (Ok _) _ _ = tt
+    fails gives texts lists (Err error) are large = (lists, are, large error refl)
+
+pub builder-impl-AhoCorasickBuilder-build_from-new-trie-requires :
+    needs.builder-impl-AhoCorasickBuilder-build_from-new-trie-requires-goal
+builder-impl-AhoCorasickBuilder-build_from-new-trie-requires known =
+    let (wide, low) = known.widen.invariant in
+    omega only ((at_most_512 known.widen.shift known.widen.stride wide low).1)
+
+pub builder-impl-AhoCorasickBuilder-build_from-insert-init :
+    needs.builder-impl-AhoCorasickBuilder-build_from-insert-init-goal
+builder-impl-AhoCorasickBuilder-build_from-insert-init known =
+    let (wide, low) = known.widen.invariant in
+    (omega,
+      known.new-trie.ensures.value known.fields_of-self.kind
+          (as_symbols known.new-classes.result.of known.args.patterns),
+      omega only ((limits known.widen.shift known.limit.result low known.limit.is).0, known.new-trie.ensures.size),
+      omega only (known.new-trie.ensures.size), ap length known.with_capacity-lens.ensures.value,
+      λ q w less. absurd (omega only (less)))
+
+-- The next pattern, and what is left after it.
+pub builder-impl-AhoCorasickBuilder-build_from-returns-then-len-limit-clause-error :
+    needs.builder-impl-AhoCorasickBuilder-build_from-returns-then-len-limit-clause-error-goal
+builder-impl-AhoCorasickBuilder-build_from-returns-then-len-limit-clause-error known error _ =
+    let (_, low) = known.widen.invariant in
+    let (_, _, below, sum, _, _) = known.insert.invariant in
+    let p = known.insert.p in
+    let word : get_elem? known.args.patterns p ≡ some known.element-value.value =
+        seen p known.deref-2.ensures.value known.element-value.is in
+    inl
+      (omega only
+        ((limits known.widen.shift known.limit.result low known.limit.is).0, below, sum,
+          total_drop known.args.patterns p known.element-value.value word, known.if-len-limit.is,
+          known.len-4.ensures.value, known.len-len.ensures.value))
+
+pub builder-impl-AhoCorasickBuilder-build_from-insert-preserved :
+    needs.builder-impl-AhoCorasickBuilder-build_from-insert-preserved-goal
+builder-impl-AhoCorasickBuilder-build_from-insert-preserved known =
+    let patterns = known.args.patterns in
+    let kind = known.fields_of-self.kind in
+    let classes = known.new-classes.result.of in
+    let (_, _, below, sum, long, lens_are) = known.insert.invariant in
+    let p = known.insert.p in
+    let w = known.element-value.value in
+    let word : get_elem? patterns p ≡ some w = seen p known.deref-2.ensures.value known.element-value.is in
+    let more : length known.borrow-insert.new.own ≤ length known.insert.trie.own + length w =
+        known.insert-2.ensures.size w (ap (λ it. get_elem? it p) known.deref-3.ensures.value ∙ word) in
+    let next : known.p.result ≡ p + 1 = known.p.is in
+    let pushed : known.borrow-push.new ≡ known.insert.lens ++ [ length w ] =
+        known.push.ensures.value ∙ ap (λ it. known.insert.lens ++ [ it ]) known.len-len.ensures.value in
+    (omega only (next, known.insert-test.is, known.len-3.ensures.value),
+      subst
+        (λ it. IsTrie kind (as_symbols classes it) known.widen.stride known.p.result known.borrow-insert.new)
+        known.deref-3.ensures.value
+        (subst
+          (λ it. IsTrie kind (as_symbols classes known.deref-3.result.now) known.widen.stride it
+              known.borrow-insert.new)
+          (omega only (next)) known.insert-2.ensures.value),
+      omega only (more, below, known.if-len-limit.is, known.len-4.ensures.value, known.len-len.ensures.value),
+      subst (λ it. length known.borrow-insert.new.own + total (drop it patterns) ≤ total patterns + 2) (sym next)
+        (omega only (more, sum, total_drop patterns p w word)),
+      ap length pushed ∙ length-append known.insert.lens [ length w ] ∙ omega only (long, next),
+      λ q v less there.
+        ap (λ it. get_elem? it q) pushed
+        ∙ one_length_more patterns p w known.insert.lens long word lens_are q v (omega only (less, next)) there)
+
+-- The trie has all patterns.
+whole_trie : {kind : MatchKind} (patterns lists : List (List ℕ)) {stride p : ℕ} {trie : trie-Trie}
+    → IsTrie kind patterns stride p trie → length patterns ≡ length lists → length lists ≤ p → p ≤ length lists
+    → (words : List (List ℕ)) × Files kind patterns stride (length patterns) [] words trie.table trie.own trie.homes
+      × Deep words trie.depth
+whole_trie {kind} patterns lists {stride} {p} {trie} (words, files, deep) long all less =
+    (words,
+      subst (λ it. Files kind patterns stride it [] words trie.table trie.own trie.homes) (omega only (long, all, less))
+        files, deep)
+
+pub builder-impl-AhoCorasickBuilder-build_from-pack-requires-clause-states :
+    needs.builder-impl-AhoCorasickBuilder-build_from-pack-requires-clause-states-goal
+builder-impl-AhoCorasickBuilder-build_from-pack-requires-clause-states known i t there =
+    let (wide, low) = known.widen.invariant in
+    let (less, trie, _, _, _, _) = known.insert.invariant in
+    let patterns = as_symbols known.new-classes.result.of known.args.patterns in
+    let (words, files, deep) =
+        whole_trie patterns known.args.patterns trie
+            (length-map known.args.patterns (symbols known.new-classes.result.of))
+          (omega only (known.insert-test.is, known.len-3.ensures.value)) less in
+    let made = known.new-machine.ensures.value patterns words files deep in
+    omega only
+      (names_state made ((at_most_512 known.widen.shift known.widen.stride wide low).0) i t
+          (ap (λ it. get_elem? it i) (sym known.deref_mut.ensures.before) ∙ there),
+        made.out_long, ap length known.deref-4.ensures.value)
+
+pub builder-impl-AhoCorasickBuilder-build_from-followers-after-requires-clause-homes :
+    needs.builder-impl-AhoCorasickBuilder-build_from-followers-after-requires-clause-homes-goal
+builder-impl-AhoCorasickBuilder-build_from-followers-after-requires-clause-homes known p h home =
+    let (less, trie, _, _, _, _) = known.insert.invariant in
+    let patterns = as_symbols known.new-classes.result.of known.args.patterns in
+    let machine = known.new-machine.result in
+    let stride = known.widen.stride in
+    let (words, files, deep) =
+        whole_trie patterns known.args.patterns trie
+          (length-map known.args.patterns (symbols known.new-classes.result.of))
+          (omega only (known.insert-test.is, known.len-3.ensures.value)) less in
+    let made = known.new-machine.ensures.value patterns words files deep in
+    let standard_files =
+        subst
+          (λ it. Files it patterns stride (length patterns) [] words known.insert.trie.table known.insert.trie.own
+            known.insert.trie.homes)
+          known.in-Standard.is files in
+    let standard_made = subst (λ it. IsMachine it patterns words stride machine) known.in-Standard.is made in
+    omega only
+      (home_in patterns words stride (length patterns) machine known.insert.trie.table known.insert.trie.own
+          known.insert.trie.homes refl standard_files standard_made p h
+          (ap (λ it. get_elem? it p) (sym known.deref-in-Standard.ensures.value) ∙ home),
+        ap length known.deref-in-Standard-3.ensures.value)
+
+pub builder-impl-AhoCorasickBuilder-build_from-followers-after-requires-clause-fail :
+    needs.builder-impl-AhoCorasickBuilder-build_from-followers-after-requires-clause-fail-goal
+builder-impl-AhoCorasickBuilder-build_from-followers-after-requires-clause-fail known p h f home other is_f =
+    let (less, trie, _, _, _, _) = known.insert.invariant in
+    let patterns = as_symbols known.new-classes.result.of known.args.patterns in
+    let machine = known.new-machine.result in
+    let stride = known.widen.stride in
+    let (words, files, deep) =
+        whole_trie patterns known.args.patterns trie
+          (length-map known.args.patterns (symbols known.new-classes.result.of))
+          (omega only (known.insert-test.is, known.len-3.ensures.value)) less in
+    let made = known.new-machine.ensures.value patterns words files deep in
+    let standard_files =
+        subst
+          (λ it. Files it patterns stride (length patterns) [] words known.insert.trie.table known.insert.trie.own
+            known.insert.trie.homes)
+          known.in-Standard.is files in
+    let standard_made = subst (λ it. IsMachine it patterns words stride machine) known.in-Standard.is made in
+    omega only
+      (fail_in patterns words stride (length patterns) machine known.insert.trie.table known.insert.trie.own
+          known.insert.trie.homes refl standard_files standard_made p h f
+          (ap (λ it. get_elem? it p) (sym known.deref-in-Standard.ensures.value) ∙ home) other
+          (ap (λ it. get_elem? it h) (sym known.deref-in-Standard-2.ensures.value) ∙ is_f),
+        ap length known.deref-in-Standard-3.ensures.value)
+
+follower_of : {homes fail out homes' fail' out' : List ℕ} {p h o : ℕ} → homes ≡ homes' → fail ≡ fail' → out ≡ out'
+    → Follower homes fail out p h o → Follower homes' fail' out' p h o
+follower_of {out} {homes'} {fail'} {p} {h} {o} one two three follows =
+    subst (λ it. Follower homes' fail' it p h o) three
+      (subst (λ it. Follower homes' it out p h o) two (subst (λ it. Follower it _ out p h o) one follows))
+
+not_first : Standard ≡ LeftmostFirst → ⊥
+not_first is = subst (λ it. elim it [ Standard ↦ ⊤ | LeftmostFirst ↦ ⊥ | LeftmostLongest ↦ ⊥ ]) is tt
+
+not_longest : Standard ≡ LeftmostLongest → ⊥
+not_longest is = subst (λ it. elim it [ Standard ↦ ⊤ | LeftmostFirst ↦ ⊥ | LeftmostLongest ↦ ⊥ ]) is tt
+
+pub builder-impl-AhoCorasickBuilder-build_from-invariant_of-result :
+    needs.builder-impl-AhoCorasickBuilder-build_from-invariant_of-result-goal
+builder-impl-AhoCorasickBuilder-build_from-invariant_of-result known =
+    let (wide, low) = known.widen.invariant in
+    let (less, trie, below, _, lens_long, lens_are) = known.insert.invariant in
+    let classes = known.new-classes.result.of in
+    let patterns = as_symbols classes known.args.patterns in
+    let fold_it = fold known.fields_of-self.ignores_case in
+    let machine = known.new-machine.result in
+    let kind = known.fields_of-self.kind in
+    let stride = known.widen.stride in
+    let (words, files, deep) =
+        whole_trie patterns known.args.patterns trie (length-map known.args.patterns (symbols classes))
+          (omega only (known.insert-test.is, known.len-3.ensures.value)) less in
+    let made = known.new-machine.ensures.value patterns words files deep in
+    let sorts : Sorts fold_it classes known.args.patterns =
+        subst (Sorts fold_it classes) known.deref.ensures.value known.new-classes.ensures.sorts in
+    let room : length words * stride ≤ 2 ^ 31 =
+        subst (λ it. length words * it ≤ 2 ^ 31) (sym wide)
+          (fits (length words) known.limit.result (2 ^ known.widen.shift) (omega only (below, files.own_long))
+            ((limits known.widen.shift known.limit.result low known.limit.is).1)) in
+    let (same_length, packs) = known.pack.ensures.value in
+    let packed : (length known.borrow-deref_mut.new ≡ length machine.table)
+          × ((i t : ℕ) → get_elem? machine.table i ≡ some t
+            → (e : ℕ) × (get_elem? known.borrow-deref_mut.new i ≡ some e) × Packs machine.out stride t e) =
+        (ap length (sym known.deref_mut.ensures.after) ∙ same_length ∙ ap length known.deref_mut.ensures.before,
+          λ i t there.
+            let (e, entry, one) = packs i t (ap (λ it. get_elem? it i) known.deref_mut.ensures.before ∙ there) in
+            (e, ap (λ it. get_elem? it i) (sym known.deref_mut.ensures.after) ∙ entry,
+              subst (λ it. Packs it stride t e) known.deref-4.ensures.value
+                (subst (λ it. Packs known.deref-4.result.now it t e) (sym wide) one))) in
+    let count : length known.insert.lens ≡ length known.args.patterns =
+        omega only (lens_long, less, known.insert-test.is, known.len-3.ensures.value) in
+    let ready : IsReady kind fold_it known.args.patterns classes stride known.borrow-deref_mut.new machine.out
+            known.insert.trie.depth known.insert.lens words =
+        is_ready fold_it known.args.patterns classes known.insert.trie machine known.borrow-deref_mut.new
+          known.insert.lens sorts
+          (λ byte small. omega only (known.new-classes.ensures.small byte small, known.widen-test.is)) files deep made
+          room packed count (λ p w there. lens_are p w
+              (omega only (at_bound known.args.patterns p there, lens_long, count)) there) in
+    record {
+      ready =
+        (omega only (low), words,
+          subst
+            (λ it. IsReady kind fold_it it classes (2 ^ known.widen.shift) known.borrow-deref_mut.new machine.out
+              known.insert.trie.depth known.insert.lens words)
+            (sym known.of-seen.ensures.value)
+            (subst
+              (λ it. IsReady kind fold_it known.args.patterns classes it known.borrow-deref_mut.new machine.out
+                known.insert.trie.depth known.insert.lens words)
+              wide ready));
+      follow = λ standard.
+        elim known.match-kind.branch [
+          | inl way ↦
+              let (long, follows) = way.followers-after.ensures.value in
+              subst (λ it. AreAfter (as_symbols classes it) known.match-kind.after) (sym known.of-seen.ensures.value)
+                (subst (AreAfter patterns) (sym way.after-is)
+                  (all_after patterns words stride (length patterns) machine known.insert.trie.table
+                      known.insert.trie.own
+                    known.insert.trie.homes refl
+                    (subst (λ it. Files it patterns stride (length patterns) [] words known.insert.trie.table
+                        known.insert.trie.own known.insert.trie.homes) standard files)
+                    (subst (λ it. IsMachine it patterns words stride machine) standard made)
+                    way.followers-after.result (long ∙ ap length way.deref-in-Standard.ensures.value)
+                    (λ p h o home is.
+                      follower_of way.deref-in-Standard.ensures.value way.deref-in-Standard-2.ensures.value
+                        way.deref-in-Standard-3.ensures.value
+                        (follows p h o (ap (λ it. get_elem? it p) way.deref-in-Standard.ensures.value ∙ home) is))))
+          | inr (inl way) ↦ absurd (not_first (sym standard ∙ way.in-LeftmostFirst.is))
+          | inr (inr way) ↦ absurd (not_longest (sym standard ∙ way.in-LeftmostLongest.is))
+        ];
+      same = λ it there.
+        known.new-starts.ensures.value it there
+        ∙ ap (λ it. (known.fields_of-self.ignores_case, it)) (sym known.of-seen.ensures.value);
+    }

@@ -1,0 +1,121 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The tree of all words that begin a pattern.
+
+ghost { from Prim.Native.Nat use suc };
+ghost { from native.List use get_elem? as at };
+
+use crate::MatchKind;
+
+/// A state stands for a word. State 0 stands for none, and state 1 for the empty word.
+#[derive(Drop)]
+pub(crate) struct Trie {
+    /// A row for each state, which has the state after each symbol, or 0 if there is none.
+    pub(crate) table: Vec<u32>,
+    /// The first pattern that is just the state's word, plus 1, or 0 if there is none.
+    pub(crate) own: Vec<u32>,
+    /// The length of the state's word.
+    pub(crate) depth: Vec<u32>,
+    /// The state of each pattern.
+    pub(crate) homes: Vec<u32>,
+}
+
+impl Trie {
+    pub(crate) fn new(stride: usize) -> Trie
+        requires { 2 * stride < 2 ^ 32 }
+        ensures {
+            (kind : types.MatchKind) (patterns : List (List ℕ)) → specs.automaton.IsTrie kind patterns stride 0 result
+        }
+        ensures size { length result.own ≡ 2 }
+    {
+        let mut own = Vec::new();
+        own.push(0);
+        own.push(0);
+        let mut depth = Vec::new();
+        depth.push(0);
+        depth.push(0);
+        let mut table = Vec::new();
+        table.resize_with_copies(2 * stride, 0);
+        Trie { table, own, depth, homes: Vec::new() }
+    }
+
+    /// The state for one more symbol after `s`, whose word has `depth` symbols. If there is none yet, it adds one.
+    #[inline]
+    fn follow(&mut self, stride: usize, s: usize, symbol: usize, depth: usize) -> usize
+        requires {
+            (s < length self.old.own) × (symbol < stride) × (length self.old.table ≡ length self.old.own * stride)
+        }
+        requires room { (length self.old.own + 1) * stride < 2 ^ 32 }
+        requires short { suc depth < 2 ^ 32 }
+        ensures {
+            (kind : types.MatchKind) (patterns words : List (List ℕ)) (n : ℕ) (extra : List ℕ)
+            → specs.automaton.Files kind patterns stride n extra words self.old.table self.old.own self.old.homes
+            → specs.automaton.Deep words self.old.depth → at words s ≡ Some extra → s ≢ 0 → length extra ≡ depth
+            → specs.automaton.Reaches kind patterns stride n (extra ++ [ symbol ]) result self.new
+        }
+        ensures size { length self.new.own ≤ length self.old.own + 1 }
+    {
+        let entry = s * stride + symbol;
+        let next = self.table[entry];
+        if next != 0 {
+            return next as usize;
+        }
+        let new = self.own.len();
+        self.table[entry] = new as u32;
+        self.table.resize_with_copies((new + 1) * stride, 0);
+        self.own.push(0);
+        self.depth.push(depth as u32 + 1);
+        new
+    }
+
+    /// Adds the pattern `number`, which comes after all that are there.
+    pub(crate) fn insert(
+        &mut self,
+        kind: MatchKind,
+        classes: &[u16; 256],
+        stride: usize,
+        patterns: &[Vec<u8>],
+        number: usize,
+    )
+        requires {
+            specs.automaton.IsTrie kind (specs.automaton.as_symbols classes.now patterns.now) stride number self.old
+        }
+        requires index { (number < length patterns.now) × (number < 2 ^ 32 - 1) }
+        requires classes { (byte : ℕ) → byte < 256 → specs.automaton.class classes.now byte < stride }
+        requires room {
+            (pattern : List ℕ) → at patterns.now number ≡ Some pattern
+            → (length self.old.own + length pattern) * stride < 2 ^ 32
+        }
+        ensures {
+            specs.automaton.IsTrie kind (specs.automaton.as_symbols classes.now patterns.now) stride (suc number)
+              self.new
+        }
+        ensures size {
+            (pattern : List ℕ) → at patterns.now number ≡ Some pattern
+            → length self.new.own ≤ length self.old.own + length pattern
+        }
+    {
+        let pattern: &[u8] = &patterns[number];
+        let hides = match kind {
+            MatchKind::LeftmostFirst => true,
+            MatchKind::Standard => false,
+            MatchKind::LeftmostLongest => false,
+        };
+        let mut s = 1;
+        let mut i = 0;
+        'walk: while i < pattern.len() {
+            if hides && self.own[s] != 0 {
+                // An earlier pattern begins this one. It would always win.
+                self.homes.push(0);
+                return;
+            }
+            s = self.follow(stride, s, classes[pattern[i] as usize] as usize, i);
+            i += 1;
+        }
+        if self.own[s] == 0 {
+            self.own[s] = number as u32 + 1;
+        }
+        self.homes.push(s as u32);
+    }
+}

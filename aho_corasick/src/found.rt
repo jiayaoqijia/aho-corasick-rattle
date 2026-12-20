@@ -1,0 +1,129 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What a search gives.
+
+use std::marker::Model;
+use std::ops::Range;
+
+/// The number of a pattern: its index in the list that the automaton was built from. A contract sees the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatternID(u32);
+
+impl Model for PatternID {
+    ghost Value = { ℕ };
+    ghost PatternID = { λ number. number };
+}
+
+impl PatternID {
+    #[inline(always)]
+    pub(crate) fn of(number: u32) -> PatternID
+        ensures { result ≡ number }
+    {
+        PatternID(number)
+    }
+
+    #[inline(always)]
+    pub fn as_usize(self) -> usize
+        ensures { result ≡ self }
+    {
+        self.0 as usize
+    }
+
+    #[inline(always)]
+    pub fn as_u32(self) -> u32
+        ensures { result ≡ self }
+    {
+        self.0
+    }
+}
+
+/// A place in a text: from `start` up to `end`, which isn't part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl From<Range<usize>> for Span {
+    ghost from_gives = { λ range it. it ≡ record { start = range.start; end = range.end } };
+
+    #[inline]
+    fn from(range: Range<usize>) -> Span {
+        Span { start: range.start, end: range.end }
+    }
+}
+
+/// A pattern, and where it is. A contract sees these three numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Match {
+    pattern: PatternID,
+    start: usize,
+    end: usize,
+
+    ghost ordered: { start ≤ end },
+}
+
+impl Model for Match {
+    ghost Value = { specs.Match };
+    ghost Match = { λ pattern start end. record { pattern = pattern; start = start; end = end } };
+}
+
+impl Match {
+    #[inline(always)]
+    pub(crate) fn of(pattern: u32, start: usize, end: usize) -> Match
+        requires { start ≤ end }
+        ensures { result ≡ record { pattern = pattern; start = start; end = end } }
+    {
+        Match { pattern: PatternID::of(pattern), start, end }
+    }
+
+    #[inline(always)]
+    pub fn pattern(&self) -> PatternID
+        ensures { result ≡ self.now.pattern }
+    {
+        self.pattern
+    }
+
+    #[inline(always)]
+    pub fn start(&self) -> usize
+        ensures { result ≡ self.now.start }
+    {
+        self.start
+    }
+
+    #[inline(always)]
+    pub fn end(&self) -> usize
+        ensures { (result ≡ self.now.end) × (self.now.start ≤ self.now.end) }
+    {
+        self.end
+    }
+
+    #[inline]
+    pub fn span(&self) -> Span
+        ensures { result ≡ record { start = self.now.start; end = self.now.end } }
+    {
+        Span { start: self.start, end: self.end }
+    }
+
+    #[inline]
+    pub fn range(&self) -> Range<usize>
+        ensures { result ≡ record { start = self.now.start; end = self.now.end } }
+    {
+        self.start..self.end
+    }
+
+    #[inline(always)]
+    pub fn len(&self) -> usize
+        ensures { result ≡ self.now.end - self.now.start }
+    {
+        self.end - self.start
+    }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb self.now.start self.now.end }
+    {
+        self.start == self.end
+    }
+}

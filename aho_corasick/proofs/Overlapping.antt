@@ -1,0 +1,235 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- All matches, also those that overlap, one after the other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.specs.Automaton use
+    AreAfter, Files, Follower, IsAfter, IsLive, IsMachine, IsWord, LeadsTo, Out, Won
+from Rattle.aho_corasick.types use Standard, machine-Machine
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from native.List use drop, drop-drop, drop-length, get_elem?, length, length-drop
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The longest pattern that ends where the text does
+
+-- Of the patterns that are the end of `x`, from `a` on, the one that starts first, and of those the first one.
+abbrev pub Longest : (P : List (List ℕ)) (x : List ℕ) (a o : ℕ) → Type 0
+Longest P x a zero = (q j : ℕ) → a ≤ j → j ≤ length x → get_elem? P q ≡ some (drop j x) → ⊥
+Longest P x a (suc r) =
+    (i : ℕ) × (a ≤ i) × (i ≤ length x) × (get_elem? P r ≡ some (drop i x))
+    × ((q j : ℕ) → a ≤ j → j ≤ length x → get_elem? P q ≡ some (drop j x) → (i < j) ⊎ ((i ≡ j) × (r ≤ q)))
+
+pub cut_at : (k j : ℕ) (x : List ℕ) → k ≤ j → drop j x ≡ drop (j - k) (drop k x)
+cut_at k j x late =
+    let sum : j ≡ k + (j - k) = omega only (late) in ap (λ it. drop it x) sum ∙ sym (drop-drop (j - k) k x)
+
+mod _ (P : List (List ℕ)) (words : List (List ℕ)) where
+  pub never_won : (x : List ℕ) (k : ℕ) → Won Standard P x k → ⊥
+  never_won x k won = won.0
+
+  is_word : (q : ℕ) (w : List ℕ) → get_elem? P q ≡ some w → IsWord Standard P w
+  is_word q w is = (q, tt, is)
+
+  -- A pattern that is the end of the text is open there.
+  open_there : (x : List ℕ) (q j : ℕ) → j ≤ length x → get_elem? P q ≡ some (drop j x) → IsLive Standard P x j
+  open_there x q j short is =
+      (short, inr (drop j x, is_word q (drop j x) is, [], sym (append-nil (drop j x))), never_won x j)
+
+  at_last : (x : List ℕ) → IsLive Standard P x (length x)
+  at_last x = (omega, inl (drop-length x), never_won x (length x))
+
+  pub alive_still : (x : List ℕ) (a s : ℕ) → a ≤ length x → LeadsTo Standard P words a x s → s ≢ 0
+  alive_still x a s less (inl (_, none_open)) = absurd (none_open (length x) less (at_last x))
+  alive_still x a s less (inr (_, _, _, _, alive, _)) = alive
+
+  pub longest : (x : List ℕ) (a s o : ℕ) → a ≤ length x → LeadsTo Standard P words a x s
+      → ((w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → Out Standard P w o) → Longest P x a o
+  longest x a s o less (inl (_, none_open)) _ = absurd (none_open (length x) less (at_last x))
+  longest x a s zero less (inr (k, after, live, first, alive, word)) ends =
+      λ q j from short is.
+        let cases : (k ≤ j) ⊎ (j < k) = omega in
+        elim cases [
+          | inl late ↦
+              ends (drop k x) alive word (j - k) (omega only (length-drop k x, short, late))
+                (is_word q (drop (j - k) (drop k x)) (is ∙ ap some (cut_at k j x late)))
+                (never_won (drop k x) (j - k))
+          | inr early ↦ first j from early (open_there x q j short is)
+        ]
+  longest x a s (suc r) less (inr (k, after, live, first, alive, word)) ends =
+      let (m, short, (_, is_r, least), _, none_before) = ends (drop k x) alive word in
+      (k + m, omega only (after), omega only (short, length-drop k x, live.0), is_r ∙ ap some (drop-drop m k x),
+        λ q j from inside is.
+          let cases : (j < k) ⊎ (j ≡ k + m) ⊎ (k + m < j) ⊎ ((k ≤ j) × (j - k < m)) = omega in
+          elim cases [
+            | inl early ↦ absurd (first j from early (open_there x q j inside is))
+            | inr (inl same) ↦
+                let is_q : get_elem? P q ≡ some (drop m (drop k x)) =
+                    is ∙ ap some (ap (λ it. drop it x) same ∙ sym (drop-drop m k x)) in
+                let order : (q < r) ⊎ (r ≤ q) = omega in
+                elim order [ inl earlier ↦ absurd (least q earlier is_q) | inr later ↦ inr (sym same, later) ]
+            | inr (inr (inl late)) ↦ inl late
+            | inr (inr (inr (late, longer))) ↦
+                absurd
+                  (none_before (j - k) longer
+                    (is_word q (drop (j - k) (drop k x)) (is ∙ ap some (cut_at k j x late))))
+          ])
+
+  -- ---- What comes after a pattern at the same end
+
+  mod _ {table own homes fail out : List ℕ} {stride n : ℕ} (files : Files Standard P stride n [] words table own homes)
+      (fails : (t f : ℕ) (w : List ℕ) → t ≢ 0 → t ≢ 1 → get_elem? words t ≡ some w → get_elem? fail t ≡ some f
+        → LeadsTo Standard P words 1 w f)
+      (ends : (s o : ℕ) → get_elem? out s ≡ some o → (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w
+        → Out Standard P w o) where
+    home_of : (q : ℕ) (w : List ℕ) → q < n → get_elem? P q ≡ some w
+        → (s : ℕ) × (get_elem? homes q ≡ some s) × (s ≢ 0) × (get_elem? words s ≡ some w)
+    home_of q w less is = files.every q w less tt is
+
+    -- Patterns that are the same word have the same state.
+    one_home : (p q h : ℕ) (w : List ℕ) → p < n → q < n → get_elem? P p ≡ some w → get_elem? P q ≡ some w
+        → get_elem? homes p ≡ some h → get_elem? homes q ≡ some h
+    one_home p q h w first second is_p is_q home =
+        let (s, at_p, alive, word) = home_of p w first is_p in
+        let (t, at_q, living, again) = home_of q w second is_q in
+        at_q ∙ ap some (files.apart t s w living alive again word) ∙ sym at_p ∙ home
+
+    word_at : (p h : ℕ) (w : List ℕ) → p < n → get_elem? P p ≡ some w → get_elem? homes p ≡ some h
+        → (h ≢ 0) × (get_elem? words h ≡ some w)
+    word_at p h w less is home =
+        let (s, at_p, alive, word) = home_of p w less is in
+        let same : s ≡ h = same_some (sym at_p ∙ home) in
+        (λ zero_there. alive (same ∙ zero_there), ap (get_elem? words) (sym same) ∙ word)
+
+    one_word : (p r h : ℕ) (w : List ℕ) → length P ≡ n → get_elem? P p ≡ some w → get_elem? homes p ≡ some h
+        → get_elem? homes r ≡ some h → get_elem? P r ≡ some w
+    one_word p r h w all is home home_r =
+        let first : p < n = omega only (at_bound P p is, all) in
+        let second : r < n = omega only (at_bound homes r home_r, files.homes_long) in
+        let (v, is_r) = has_some P r (omega only (second, all)) in
+        let (_, word) = word_at p h w first is home in
+        let (_, again) = word_at r h v second is_r home_r in
+        is_r ∙ sym again ∙ word
+
+    -- A later pattern that is the same word would have the state.
+    not_same : (p q h : ℕ) (w : List ℕ) → length P ≡ n → get_elem? P p ≡ some w → get_elem? homes p ≡ some h
+        → get_elem? P q ≡ some w → get_elem? homes q ≡ some h
+    not_same p q h w all is home is_q =
+        one_home p q h w (omega only (at_bound P p is, all)) (omega only (at_bound P q is_q, all)) is is_q home
+
+    pub next_after : (p h o : ℕ) (w : List ℕ) → length P ≡ n → get_elem? P p ≡ some w → get_elem? homes p ≡ some h
+        → Follower homes fail out p h o → IsAfter P p w o
+    next_after p h zero w all is home (inl (_, is_o, _, _, _)) = absurd (omega only (is_o))
+    next_after p h (suc o) w all is home (inl (r, is_o, less, home_r, none_between)) =
+        let same : r ≡ o = omega only (is_o) in
+        (0, omega, one_word p o h w all is home (ap (get_elem? homes) (sym same)
+            ∙ home_r), inr (refl, omega only (less, same)),
+          λ q j short is_q later.
+            let cases : (0 < j) ⊎ ((j ≡ 0) × (q < o)) ⊎ ((0 ≡ j) × (o ≤ q)) = omega in
+            elim cases [
+              | inl late ↦ inl late
+              | inr (inr equal) ↦ inr equal
+              | inr (inl (start, early)) ↦
+                  elim later [
+                    | inl late ↦ inl late
+                    | inr (_, after) ↦
+                        absurd
+                          (none_between q after (omega only (early, same))
+                            (not_same p q h w all is home (is_q ∙ ap some (ap (λ it. drop it w) start))))
+                  ]
+            ])
+    next_after p h o w all is home (inr (none_same, inl (root, none_there))) =
+        let (_, word) = word_at p h w (omega only (at_bound P p is, all)) is home in
+        let empty : [] ≡ w = same_some (sym files.root ∙ ap (get_elem? words) (sym root) ∙ word) in
+        let none_long : length w ≡ 0 = sym (ap length empty) in
+        subst (IsAfter P p w) (sym none_there)
+          (λ q j short is_q later.
+            elim later [
+              | inl late ↦ omega only (late, short, none_long)
+              | inr (start, after) ↦
+                  none_same q after (not_same p q h w all is home (is_q ∙ ap some (ap (λ it. drop it w) start)))
+            ])
+    next_after p h o w all is home (inr (none_same, inr (other, f, fails_to, is_o))) =
+        let (alive, word) = word_at p h w (omega only (at_bound P p is, all)) is home in
+        let some_long : 1 ≤ length w = not_empty w alive word in
+        shorter o (longest w 1 f o some_long (fails h f w alive other word fails_to) (ends f o is_o))
+      where
+        not_empty : (w : List ℕ) → h ≢ 0 → get_elem? words h ≡ some w → 1 ≤ length w
+        not_empty [] alive word =
+            absurd (other (files.apart h 1 [] alive (λ is. absurd (omega only (is))) word files.root))
+        not_empty (_ ∷ _) _ _ = omega
+        shorter : (o : ℕ) → Longest P w 1 o → IsAfter P p w o
+        shorter zero none_there =
+            λ q j short is_q later.
+              elim later [
+                | inl late ↦ none_there q j late short is_q
+                | inr (start, after) ↦
+                    none_same q after (not_same p q h w all is home (is_q ∙ ap some (ap (λ it. drop it w) start)))
+              ]
+        shorter (suc r) (i, after, short, is_r, least) =
+            (i, short, is_r, inl after, λ q j inside is_q later.
+              elim later [
+                | inl late ↦ least q j late inside is_q
+                | inr (start, behind) ↦
+                    absurd
+                      (none_same q behind
+                        (not_same p q h w all is home (is_q ∙ ap some (ap (λ it. drop it w) start))))
+              ])
+
+-- The last symbol of a word.
+ends_in : (w : List ℕ) → w ≢ [] → (u : List ℕ) × (c : ℕ) × (w ≡ u ++ [ c ])
+ends_in [] other = absurd (other refl)
+ends_in (c ∷ []) _ = ([], c, refl)
+ends_in (c ∷ d ∷ w) _ =
+    let (u, last, is) = ends_in (d ∷ w) (λ is. absurd (omega only (ap length is))) in
+    (c ∷ u, last, ap (λ it. c ∷ it) is)
+
+mod _ (P words : List (List ℕ)) (stride n : ℕ) (machine : machine-Machine) (table own homes : List ℕ)
+    (all : length P ≡ n)
+    (files : Files Standard P stride n [] words table own homes) (made : IsMachine Standard P words stride machine)
+        where
+  fails : (t f : ℕ) (w : List ℕ) → t ≢ 0 → t ≢ 1 → get_elem? words t ≡ some w → get_elem? machine.fail t ≡ some f
+      → LeadsTo Standard P words 1 w f × (f < length words)
+  fails t f w alive other word is_f =
+      let (u, c, is) =
+          ends_in w
+            (λ empty. other (files.apart t 1 [] alive (λ is. absurd (omega only (is))) (word
+                ∙ ap some empty) files.root)) in
+      let (s, living, _, above, _) = files.parent t c u alive (word ∙ ap some is) in
+      let (leads, inside) =
+          (made.finished s (at_bound words s above)).fails c t f u alive living above (word ∙ ap some is) is_f in
+      (subst (λ it. LeadsTo Standard P words 1 it f) (sym is) leads, inside)
+
+  word_of_home : (p h : ℕ) → get_elem? homes p ≡ some h
+      → (w : List ℕ) × (get_elem? P p ≡ some w) × (h ≢ 0) × (get_elem? words h ≡ some w)
+  word_of_home p h home =
+      let less : p < n = omega only (at_bound homes p home, files.homes_long) in
+      let (w, is) = has_some P p (omega only (less, all)) in
+      let (s, at_p, alive, word) = files.every p w less tt is in
+      let same : s ≡ h = same_some (sym at_p ∙ home) in
+      (w, is, λ zero_there. alive (same ∙ zero_there), ap (get_elem? words) (sym same) ∙ word)
+
+  pub home_in : (p h : ℕ) → get_elem? homes p ≡ some h → h < length machine.out
+  home_in p h home =
+      let (w, _, _, word) = word_of_home p h home in omega only (at_bound words h word, made.out_long)
+
+  pub fail_in : (p h f : ℕ) → get_elem? homes p ≡ some h → h ≢ 1 → get_elem? machine.fail h ≡ some f
+      → f < length machine.out
+  fail_in p h f home other is_f =
+      let (w, _, alive, word) = word_of_home p h home in
+      omega only ((fails h f w alive other word is_f).1, made.out_long)
+
+  pub all_after : (after : List ℕ) → length after ≡ length homes
+      → ((p h o : ℕ) → get_elem? homes p ≡ some h → get_elem? after p ≡ some o
+        → Follower homes machine.fail machine.out p h o)
+      → AreAfter P after
+  all_after after long follows =
+      (omega only (long, files.homes_long, all), λ p o w is is_o.
+        let (h, home) = has_some homes p (omega only (at_bound P p is, all, files.homes_long)) in
+        next_after P words files (λ t f w alive other word is_f. (fails t f w alive other word is_f).0)
+          (λ s v is_v. (made.finished s (omega only (at_bound machine.out s is_v, made.out_long))).ends v is_v)
+          p h o w all is home (follows p h o home is_o))

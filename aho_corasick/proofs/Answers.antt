@@ -1,0 +1,65 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `Finds` and the definitions made of it leave one answer. So a contract that names them says all about a result.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.aho_corasick.crate.proofs.Order use precedes_both, same_some
+from Rattle.aho_corasick.specs use Finds, FindsAfter, FindsAll, FindsNext, Input, Match, Precedes, Searcher
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- No match precedes itself.
+not_itself : (kind : MatchKind) (m : Match) → Precedes kind m m → ⊥
+not_itself Standard m before = omega
+not_itself LeftmostFirst m before = omega
+not_itself LeftmostLongest m before = omega
+
+-- So two matches that win are one.
+one_winner : (kind : MatchKind) (a b : Match) → (b ≡ a) ⊎ Precedes kind a b → (a ≡ b) ⊎ Precedes kind b a → a ≡ b
+one_winner kind a b (inl same) _ = sym same
+one_winner kind a b (inr _) (inl same) = same
+one_winner kind a b (inr before) (inr after) = absurd (not_itself kind a (precedes_both kind a b a before after))
+
+pub one_answer : (searcher : Searcher) (input : Input) (a b : Option Match) → Finds searcher input a
+    → Finds searcher input b → a ≡ b
+one_answer searcher input none none _ _ = refl
+one_answer searcher input none (some m) never (is_match, _) = absurd (never m is_match)
+one_answer searcher input (some m) none (is_match, _) never = absurd (never m is_match)
+one_answer searcher input (some a) (some b) (a_match, a_wins) (b_match, b_wins) =
+    ap some (one_winner searcher.kind a b (a_wins b b_match) (b_wins a a_match))
+
+pub one_next : (searcher : Searcher) (input : Input) (last : Option ℕ) (a b : Option Match)
+    → FindsNext searcher input last a → FindsNext searcher input last b → a ≡ b
+one_next searcher input last a b (inl (one, _)) (inl (two, _)) = one_answer searcher input a b one two
+one_next searcher input last a b (inl (one, fresh)) (inr (m, two, again, _)) =
+    absurd (fresh m (one_answer searcher input a (some m) one two) again)
+one_next searcher input last a b (inr (m, one, again, _)) (inl (two, fresh)) =
+    absurd (fresh m (one_answer searcher input b (some m) two one) again)
+one_next searcher input last a b (inr (_, _, _, one)) (inr (_, _, _, two)) =
+    one_answer searcher (record input { start = input.start + 1 }) a b one two
+
+pub one_list : (searcher : Searcher) (input : Input) (last : Option ℕ) (a b : List Match)
+    → FindsAll searcher input last a → FindsAll searcher input last b → a ≡ b
+one_list searcher input last [] [] _ _ = refl
+one_list searcher input last [] (m ∷ _) one (two, _) =
+    absurd (none-ne-some m (one_next searcher input last none (some m) one two))
+one_list searcher input last (m ∷ _) [] (one, _) two =
+    absurd (none-ne-some m (one_next searcher input last none (some m) two one))
+one_list searcher input last (a ∷ more) (b ∷ rest) (one, then) (two, next) =
+    let same : a ≡ b = same_some (one_next searcher input last (some a) (some b) one two) in
+    ap (λ it. it ∷ more) same
+      ∙ ap (λ it. b ∷ it)
+        (one_list searcher (record input { start = b.end }) (some b.end) more rest
+          (subst (λ it. FindsAll searcher (record input { start = it.end }) (some it.end) more) same then) next)
+
+pub one_after : (searcher : Searcher) (input : Input) (last a b : Option Match) → FindsAfter searcher input last a
+    → FindsAfter searcher input last b → a ≡ b
+one_after searcher input last none none _ _ = refl
+one_after searcher input last none (some m) never (is_match, later, _) = absurd (never m is_match later)
+one_after searcher input last (some m) none (is_match, later, _) never = absurd (never m is_match later)
+one_after searcher input last (some a) (some b) (a_match, a_later, a_wins) (b_match, b_later, b_wins) =
+    ap some (one_winner Standard a b (a_wins b b_match b_later) (b_wins a a_match a_later))

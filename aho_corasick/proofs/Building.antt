@@ -1,0 +1,424 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `machine.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Building {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Completing use GoesOn, goes_on_first, goes_on_stopped, own_is
+from Rattle.aho_corasick.crate.proofs.Filling use child_next, no_child_next
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.crate.proofs.Rows use in_row, pushed, seen, wrote, zeroed
+from Rattle.aho_corasick.crate.proofs.States use
+    FinishedUpTo, all_finished, arrives, none_finished, one_more, word_of
+from Rattle.aho_corasick.specs.Automaton use Deep, Files, IsOrder, IsWord, Named, Own, Passes, RowUpTo, Stops
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard, machine-Machine, trie-Trie
+from Rattle.core.specs.Lemmas.Lists use moves_to
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, same_or_not
+from Rattle.core.specs.Traits.Cmp use Greater, nat_cmp
+from native.List use get_elem?, length, length-append, length-replicate, length-set, replicate, set
+from native.Nat use le-mul_of_pos_right, mod-eq_of_lt, mul-add-mod_self_right, mul-le-mul_right
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, Permᴰ, [], ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub machine-impl-Machine-finish-row-preserved : needs.machine-impl-Machine-finish-row-preserved-goal
+machine-impl-Machine-finish-row-preserved known =
+    let stride = known.args.stride in
+    let s = known.args.s in
+    let c = known.row.c in
+    let f = known.f.result in
+    let trie = known.args.trie.now in
+    let entry = s * stride + c in
+    let before : machine-Machine = record known.args.self.old { out = known.borrow-deref_mut.new } in
+    let mid : machine-Machine =
+        record { table = known.row.self-table; out = known.borrow-deref_mut.new; fail = known.row.self-fail } in
+    let (_, so_far, outs) = known.row.invariant in
+    let next = known.if-s-eq1.next in
+    let t = known.element-value-4.value in
+    let child : get_elem? trie.table entry ≡ some t =
+        seen entry known.deref-child.ensures.value known.element-value-4.is in
+    let away : (f * stride + c < s * stride) ⊎ (s * stride + c ≤ f * stride + c) =
+        let cases : (f < s) ⊎ (s ≤ f) = omega in
+        elim cases [
+          | inl less ↦ inl (in_row f s stride c less known.row-test.is)
+          | inr more ↦ inr (omega only (mul-le-mul_right stride more))
+        ] in
+    let passes : Passes known.args.self.old.table stride known.args.first s f c next =
+        elim known.if-s-eq1.branch [
+          | inl way ↦ inl (way.if-s-eq1.is, way.next-is)
+          | inr way ↦
+              inr
+                (way.if-s-eq1.is,
+                  sym (so_far.others (f * stride + c) away)
+                  ∙ seen (f * stride + c) way.deref-next.ensures.value way.element-value-5.is
+                      ∙ ap some (sym way.next-is))
+        ] in
+    let inside : entry < length known.row.self-table =
+        omega only
+          (at_bound trie.table entry child, known.requires.trie, so_far.table_long, known.requires.sizes.0) in
+    (omega only (known.row-test.is, known.c.is),
+      subst
+        (λ it. RowUpTo known.args.stops stride known.args.first s f it trie before
+          (record {
+            table = known.if-child-eq0.self-table; out = known.borrow-deref_mut.new; fail = known.if-child-eq0.self-fail
+          }))
+        (sym known.c.is)
+        (elim known.if-child-eq0.branch [
+          | inl way ↦
+              subst
+                (λ it. RowUpTo known.args.stops stride known.args.first s f (c + 1) trie before
+                  (record { table = it; out = known.borrow-deref_mut.new; fail = known.if-child-eq0.self-fail }))
+                (sym
+                  (way.self-table-is
+                    ∙ wrote entry next way.deref_mut-then-child-eq0.ensures.before
+                      way.deref_mut-then-child-eq0.ensures.after way.end-value-2))
+                (subst
+                  (λ it. RowUpTo known.args.stops stride known.args.first s f (c + 1) trie before
+                    (record { table = set known.row.self-table entry next; out = known.borrow-deref_mut.new; fail =
+                        it }))
+                  (sym way.self-fail-is)
+                  (no_child_next mid so_far t next child passes inside way.if-child-eq0.is))
+          | inr way ↦
+              let value = way.after-if-stops.value in
+              let named : (Named known.args.stops trie.own t × (value ≡ 0))
+                    ⊎ ((Named known.args.stops trie.own t → ⊥) × (value ≡ next)) =
+                  elim way.after-if-stops.branch [
+                    | inl stop ↦
+                        inl
+                          ((stop.if-stops.is, stop.element-value-6.value,
+                            seen t stop.deref-then-stops.ensures.value stop.element-value-6.is, stop.if-deref-ne0.is),
+                            stop.value-is)
+                    | inr stop ↦
+                        inr
+                          ((λ (does, o, there, is_named).
+                            elim stop.not-then-stops.branch [
+                              | inl go ↦ absurd (false≢true (sym go.if-stops.is ∙ does))
+                              | inr go ↦
+                                  is_named
+                                    (same_some
+                                      (sym there ∙ seen t go.deref-then-stops.ensures.value go.element-value-6.is)
+                                      ∙ go.if-deref-ne0.is)
+                            ]),
+                            stop.value-is)
+                  ] in
+              subst
+                (λ it. RowUpTo known.args.stops stride known.args.first s f (c + 1) trie before
+                  (record { table = it; out = known.borrow-deref_mut.new; fail = known.if-child-eq0.self-fail }))
+                (sym
+                  (way.self-table-is
+                    ∙ wrote entry t way.deref_mut-else-child-eq0.ensures.before
+                      way.deref_mut-else-child-eq0.ensures.after way.end-value-2))
+                (subst
+                  (λ it. RowUpTo known.args.stops stride known.args.first s f (c + 1) trie before
+                    (record { table = set known.row.self-table entry t; out = known.borrow-deref_mut.new; fail = it }))
+                  (sym
+                    (way.self-fail-is
+                      ∙ wrote t value way.deref_mut-else-child-eq0-2.ensures.before
+                        way.deref_mut-else-child-eq0-2.ensures.after way.end-value-3))
+                  (child_next mid so_far t next child passes inside way.if-child-eq0.is value named))
+        ]),
+      outs)
+
+-- ---- The order of the states
+
+abbrev Keys : (depth list : List ℕ) → Type 0
+Keys depth list =
+    (i key : ℕ) → get_elem? list i ≡ some key
+    → (d : ℕ) × (key ≡ d * 2 ^ 32 + suc i) × (get_elem? depth (suc i) ≡ some d)
+
+pub machine-by_depth-loop-s-preserved : needs.machine-by_depth-loop-s-preserved-goal
+machine-by_depth-loop-s-preserved known =
+    let (from, long, short, keys) = known.loop-s.invariant in
+    let depth = known.args.depth.now in
+    let old = known.loop-s.order in
+    let s = known.loop-s.s in
+    let d = known.element-depth.value in
+    let is : known.borrow-push.new ≡ old ++ [ d * 4294967296 + s ] = known.push.ensures.value in
+    let size : length known.borrow-push.new ≡ length old + 1 =
+        ap length is ∙ length-append old [ d * 4294967296 + s ] in
+    (omega only (from, known.s.is), omega only (size, long, known.s.is),
+      omega only (size, long, known.loop-s-test.is, known.len.ensures.value),
+      subst (Keys depth) (sym is)
+        (λ i key found.
+          elim (pushed old (d * 4294967296 + s) i key found) [
+            | inl (_, there) ↦ keys i key there
+            | inr (last, same) ↦
+                let place : s ≡ suc i = omega only (last, long) in
+                (d, sym same ∙ ap (λ it. d * 4294967296 + it) place,
+                  ap (get_elem? depth) (sym place) ∙ known.element-depth.is)
+          ]))
+
+pub in_order : (a b : ℕ) → nat_cmp a b ≢ Greater → a ≤ b
+in_order a b other = grind
+
+pub machine-by_depth-returns : needs.machine-by_depth-returns-goal
+machine-by_depth-returns known =
+    let (from, long, short, keys) = known.loop-s.invariant in
+    let depth = known.args.depth.now in
+    let old = known.loop-s.order in
+    let sorted = known.deref_mut.result.new in
+    let before : known.deref_mut.result.old ≡ old = known.deref_mut.ensures.before in
+    let after : known.borrow-deref_mut.new ≡ sorted = sym known.deref_mut.ensures.after in
+    let same_length : length old + 1 ≡ known.loop-s.s = long in
+    subst (IsOrder depth) (sym after)
+      (record {
+        only = λ i key found.
+          let (j, there) = moves_to (Permᴰ.symm known.sort_unstable.ensures.moves) i key found in
+          let (d, is, at_depth) = keys j key (seen j before there) in
+          (suc j, d, is, (λ none_there. absurd (omega only (none_there))), at_depth);
+        every = λ s d is_state at_depth.
+          let s_small : s < length depth = at_bound depth s at_depth in
+          let inside : s - 1 < length old =
+              omega only (is_state, s_small, long, known.loop-s-test.is, known.len.ensures.value) in
+          let (key, there) = has_some old (s - 1) inside in
+          let (e, is, also) = keys (s - 1) key there in
+          let place : suc (s - 1) ≡ s = omega only (is_state) in
+          let same : e ≡ d = same_some (sym also ∙ ap (get_elem? depth) place ∙ at_depth) in
+          moves_to known.sort_unstable.ensures.moves (s - 1) (d * 2 ^ 32 + s)
+            (ap (λ it. get_elem? it (s - 1)) before ∙ there
+              ∙ ap some (is ∙ ap (λ it. it * 2 ^ 32 + suc (s - 1)) same ∙ ap (λ it. d * 2 ^ 32 + it) place));
+        sorted = λ i j a b less one two. in_order a b (known.sort_unstable.ensures.sorts i j a b less one two);
+      })
+
+-- ---- All states
+
+two_states : {kind : MatchKind} {patterns : List (List ℕ)} {stride n : ℕ} {words : List (List ℕ)}
+    {table own homes : List ℕ}
+    → Files kind patterns stride n [] words table own homes → 1 < length own
+two_states {words} files = omega only (at_bound words 1 files.root, files.own_long)
+
+pub machine-impl-Machine-new-in_bounds-value : needs.machine-impl-Machine-new-in_bounds-value-goal
+machine-impl-Machine-new-in_bounds-value known =
+    omega only (two_states known.requires.unnamed-1.2, ap length known.deref.ensures.value)
+
+-- The state that comes next has its number in the low half.
+the_next : {depth order : List ℕ} {at key : ℕ} → IsOrder depth order → length depth < 2 ^ 32
+    → get_elem? order at ≡ some key
+    → (d : ℕ) × (get_elem? order at ≡ some (d * 2 ^ 32 + key % 4294967296)) × (key % 4294967296 ≢ 0)
+      × (get_elem? depth (key % 4294967296) ≡ some d)
+the_next {depth} {order} {at} {key} ordered small found =
+    let (s, d, is, is_state, at_depth) = ordered.only at key found in
+    let low : s ≡ key % 4294967296 =
+        sym (ap (λ it. it % 4294967296) is ∙ mul-add-mod_self_right d 4294967296 s
+          ∙ mod-eq_of_lt {m = 4294967296} (omega only (small, at_bound depth s at_depth))) in
+    (d, found ∙ ap some (is ∙ ap (λ it. d * 2 ^ 32 + it) low), subst (λ it. it ≢ 0) low is_state,
+      subst (λ it. get_elem? depth it ≡ some d) low at_depth)
+
+-- What is known of the trie while the rows are filled.
+record Known (kind : MatchKind) (stride : ℕ) (trie : trie-Trie) (read order : List ℕ) : Type 0 where
+  few : length trie.depth < 2 ^ 32
+  ordered : IsOrder trie.depth order
+
+know : {kind : MatchKind} {patterns words : List (List ℕ)} {stride : ℕ} {trie : trie-Trie} {read order : List ℕ}
+    → Files kind patterns stride (length patterns) [] words trie.table trie.own trie.homes → Deep words trie.depth
+    → length trie.own * stride < 2 ^ 32 → 0 < stride → read ≡ trie.depth → IsOrder read order
+    → Known kind stride trie read order
+know {stride} {trie} {order} files deep room wide same ordered =
+    record {
+      few = omega only (le-mul_of_pos_right {m = stride} (length trie.own) wide, room, files.own_long, deep.0);
+      ordered = subst (λ it. IsOrder it order) same ordered;
+    }
+
+pub machine-impl-Machine-new-finish-requires-clause-unnamed-1 :
+    needs.machine-impl-Machine-new-finish-requires-clause-unnamed-1-goal
+machine-impl-Machine-new-finish-requires-clause-unnamed-1 known =
+    let (patterns, words, files, deep) = known.requires.unnamed-1 in
+    let facts = know files deep known.requires.room.0 known.requires.room.1 known.deref-2.ensures.value
+        known.by_depth-order.ensures.value in
+    let (d, next, is_state, at_depth) =
+        the_next facts.ordered facts.few
+          (seen known.states.at known.deref-3.ensures.value known.element-value.is) in
+    (omega only (at_bound known.args.trie.now.depth (known.element-value.value % 4294967296) at_depth, deep.0,
+        files.own_long),
+      known.requires.room.0)
+
+pub machine-impl-Machine-new-finish-requires-clause-fail :
+    needs.machine-impl-Machine-new-finish-requires-clause-fail-goal
+machine-impl-Machine-new-finish-requires-clause-fail known f goes =
+    let (patterns, words, files, deep) = known.requires.unnamed-1 in
+    let facts = know files deep known.requires.room.0 known.requires.room.1 known.deref-2.ensures.value
+        known.by_depth-order.ensures.value in
+    let s = known.element-value.value % 4294967296 in
+    let (d, next, is_state, at_depth) =
+        the_next facts.ordered facts.few
+          (seen known.states.at known.deref-3.ensures.value known.element-value.is) in
+    let up_to = known.states.invariant.4 patterns words files deep in
+    let (w, word, long) =
+        word_of known.args.trie.now files deep (omega only (facts.few, deep.0)) known.by_depth-order.result
+            facts.ordered
+          known.states.machine known.states.at up_to s d is_state next at_depth in
+    let (_, _, small) =
+        arrives known.args.trie.now files deep (omega only (facts.few, deep.0)) known.by_depth-order.result
+            facts.ordered
+          known.states.machine known.states.at up_to s d is_state next at_depth w word long f goes in
+    omega only (small, files.own_long)
+
+pub machine-impl-Machine-new-finish-requires-clause-children :
+    needs.machine-impl-Machine-new-finish-requires-clause-children-goal
+machine-impl-Machine-new-finish-requires-clause-children known c t fits entry =
+    let (patterns, words, files, deep) = known.requires.unnamed-1 in
+    let facts = know files deep known.requires.room.0 known.requires.room.1 known.deref-2.ensures.value
+        known.by_depth-order.ensures.value in
+    let s = known.element-value.value % 4294967296 in
+    let (d, next, is_state, at_depth) =
+        the_next facts.ordered facts.few
+          (seen known.states.at known.deref-3.ensures.value known.element-value.is) in
+    let (w, word) = has_some words s (omega only (at_bound known.args.trie.now.depth s at_depth, deep.0)) in
+    elim (same_or_not t 0) [
+      | inl none_there ↦ omega only (none_there, two_states files)
+      | inr alive ↦
+          omega only (at_bound words t (files.child s c t w is_state word fits entry alive), files.own_long)
+    ]
+
+pub machine-impl-Machine-new-states-init : needs.machine-impl-Machine-new-states-init-goal
+machine-impl-Machine-new-states-init known =
+    let states = length known.args.trie.now.own in
+    let count : known.len-states.result ≡ states = known.len-states.ensures.value in
+    let table : known.borrow-resize_with_copies.new ≡ replicate (states * known.args.stride) 0 =
+        zeroed (known.len-states.result * known.args.stride) known.new.result known.borrow-resize_with_copies.new
+            known.new.ensures.value
+          known.resize_with_copies.ensures.value
+        ∙ ap (λ it. replicate (it * known.args.stride) 0) count in
+    let out : known.borrow-resize_with_copies-2.new ≡ replicate states 0 =
+        zeroed known.len-states.result known.new-2.result known.borrow-resize_with_copies-2.new
+            known.new-2.ensures.value known.resize_with_copies-2.ensures.value
+        ∙ ap (λ it. replicate it 0) count in
+    let fail : known.borrow-resize_with_copies-3.new ≡ replicate states 0 =
+        zeroed known.len-states.result known.new-3.result known.borrow-resize_with_copies-3.new
+            known.new-3.ensures.value known.resize_with_copies-3.ensures.value
+        ∙ ap (λ it. replicate it 0) count in
+    (ap length table ∙ length-replicate (states * known.args.stride) 0, ap length out ∙ length-replicate states 0,
+      ap length fail ∙ length-replicate states 0, omega,
+      λ patterns words files deep.
+        subst
+          (λ it. FinishedUpTo known.args.kind patterns words known.args.stride
+            (record { table = it; out = known.borrow-resize_with_copies-2.new; fail =
+                known.borrow-resize_with_copies-3.new })
+            known.by_depth-order.result 0)
+          (sym table)
+          (subst
+            (λ it. FinishedUpTo known.args.kind patterns words known.args.stride
+              (record { table = replicate (states * known.args.stride) 0; out = it; fail =
+                  known.borrow-resize_with_copies-3.new })
+              known.by_depth-order.result 0)
+            (sym out)
+            (subst
+              (λ it. FinishedUpTo known.args.kind patterns words known.args.stride
+                (record { table = replicate (states * known.args.stride) 0; out = replicate states 0; fail = it })
+                known.by_depth-order.result 0)
+              (sym fail)
+              (none_finished known.args.kind patterns words known.args.stride states known.by_depth-order.result
+                (two_states files) files.own_long))))
+
+when_it_stops : (kind : MatchKind) (stops : Bool)
+    → ((kind ≡ Standard) × (stops ≡ false)) ⊎ ((kind ≡ LeftmostFirst) × (stops ≡ true))
+      ⊎ ((kind ≡ LeftmostLongest) × (stops ≡ true))
+    → (stops ≡ true → Stops kind) × (Stops kind → stops ≡ true)
+when_it_stops kind stops (inl (is, off)) =
+    ((λ on. absurd (false≢true (sym off ∙ on))), λ does. absurd (subst Stops is does))
+when_it_stops kind stops (inr (inl (is, on))) = ((λ _. subst Stops (sym is) tt), λ _. on)
+when_it_stops kind stops (inr (inr (is, on))) = ((λ _. subst Stops (sym is) tt), λ _. on)
+
+named_word : (kind : MatchKind) (patterns : List (List ℕ)) (o : ℕ) → o ≢ 0 → Own kind patterns [] o
+    → IsWord kind patterns []
+named_word _ _ zero never _ = absurd (never refl)
+named_word _ _ (suc p) _ (kept, there, _) = (p, kept, there)
+
+starts_on : {kind : MatchKind} {patterns words : List (List ℕ)} {stride : ℕ} {table own homes : List ℕ}
+    (files : Files kind patterns stride (length patterns) [] words table own homes) (first : ℕ)
+    → ((Stops kind × (o : ℕ) × (get_elem? own 1 ≡ some o) × (o ≢ 0)) × (first ≡ 0))
+      ⊎ ((Stops kind → (o : ℕ) × (get_elem? own 1 ≡ some o) × (o ≡ 0)) × (first ≡ 1))
+    → (c : ℕ) → GoesOn files [] c first
+starts_on {kind} {patterns} files first (inl ((does, o, entry, named), is)) c =
+    let mine : Own kind patterns [] o = own_is files 1 o [] (λ is_one. absurd (omega only (is_one))) files.root entry in
+    subst (GoesOn files [] c) (sym is) (goes_on_stopped files c does (named_word kind patterns o named mine))
+starts_on {kind} {patterns} files first (inr (unnamed, is)) c =
+    subst (GoesOn files [] c) (sym is)
+      (goes_on_first files c λ does is_word.
+        let (o, entry, none_there) = unnamed does in
+        let mine : Own kind patterns [] o =
+            own_is files 1 o [] (λ is_one. absurd (omega only (is_one))) files.root entry in
+        let none_own : Own kind patterns [] 0 = subst (Own kind patterns []) none_there mine in
+        none_own is_word)
+
+pub machine-impl-Machine-new-states-preserved : needs.machine-impl-Machine-new-states-preserved-goal
+machine-impl-Machine-new-states-preserved known =
+    let trie = known.args.trie.now in
+    let stride = known.args.stride in
+    let machine = known.states.machine in
+    let after = known.borrow-finish.new in
+    let s = known.element-value.value % 4294967296 in
+    let (table_long, out_long, fail_long, _, up_to) = known.states.invariant in
+    let (patterns, words, files, deep) = known.requires.unnamed-1 in
+    let facts = know files deep known.requires.room.0 known.requires.room.1 known.deref-2.ensures.value
+        known.by_depth-order.ensures.value in
+    let (d, next, is_state, at_depth) =
+        the_next facts.ordered facts.few
+          (seen known.states.at known.deref-3.ensures.value known.element-value.is) in
+    let in_own : s < length trie.own = omega only (at_bound trie.depth s at_depth, deep.0, files.own_long) in
+    let (f, goes) = has_some machine.fail s (omega only (in_own, fail_long)) in
+    let (w, word, long) =
+        word_of trie files deep (omega only (facts.few, deep.0)) known.by_depth-order.result facts.ordered machine
+          known.states.at (up_to patterns words files deep) s d is_state next at_depth in
+    let (_, _, small) =
+        arrives trie files deep (omega only (facts.few, deep.0)) known.by_depth-order.result facts.ordered machine
+          known.states.at (up_to patterns words files deep) s d is_state next at_depth w word long f goes in
+    let (o, entry_o) = has_some trie.own s in_own in
+    let (g, entry_g) = has_some machine.out f (omega only (small, out_long, files.own_long)) in
+    let (v, out_is, _) = known.finish.ensures.out o f g entry_o goes entry_g in
+    let filled = known.finish.ensures.value f goes in
+    let stops_if =
+        when_it_stops known.args.kind known.match-kind.stops
+              (elim known.match-kind.branch [
+                | inl way ↦ inl (way.in-Standard.is, way.stops-is)
+                | inr (inl way) ↦ inr (inl (way.in-LeftmostFirst.is, way.stops-is))
+                | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.stops-is))
+              ]) in
+    (filled.table_long ∙ table_long, ap length out_is ∙ length-set machine.out s v ∙ out_long,
+      filled.fail_long ∙ fail_long, omega only (known.at.is, known.states-test.is, known.len.ensures.value),
+      λ P words' files' deep'.
+        subst (λ it. FinishedUpTo known.args.kind P words' stride after known.by_depth-order.result it)
+            (sym known.at.is)
+          (one_more trie files' deep' (omega only (facts.few, deep'.0)) known.by_depth-order.result facts.ordered
+              machine
+            known.states.at (up_to P words' files' deep') s d is_state next at_depth known.match-kind.stops
+            known.after-if-stops.first stops_if
+            (let first = known.after-if-stops.first in
+              let way : ((Stops known.args.kind × (o : ℕ) × (get_elem? trie.own 1 ≡ some o) × (o ≢ 0)) × (first ≡ 0))
+                    ⊎ ((Stops known.args.kind → (o : ℕ) × (get_elem? trie.own 1 ≡ some o) × (o ≡ 0)) × (first ≡ 1)) =
+                  elim known.after-if-stops.branch [
+                    | inl stop ↦
+                        inl
+                          ((stops_if.0 stop.if-stops.is, stop.element-value.value,
+                            seen 1 stop.deref.ensures.value stop.element-value.is, stop.if-deref-ne0.is),
+                            stop.first-is)
+                    | inr go ↦
+                        inr
+                          ((λ does. elim go.not-then-stops.branch [
+                            | inl off ↦ absurd (false≢true (sym off.if-stops.is ∙ stops_if.1 does))
+                            | inr none_there ↦
+                                (none_there.element-value.value,
+                                  seen 1 none_there.deref.ensures.value none_there.element-value.is,
+                                  none_there.if-deref-ne0.is)
+                          ]), go.first-is)
+                  ] in
+              starts_on files' first way) after
+            (omega only (out_long, files'.own_long), omega only (fail_long, files'.own_long))
+            known.finish.ensures.value known.finish.ensures.out))
+
+pub machine-impl-Machine-new-returns : needs.machine-impl-Machine-new-returns-goal
+machine-impl-Machine-new-returns known patterns words files deep =
+    let facts = know files deep known.requires.room.0 known.requires.room.1 known.deref-2.ensures.value
+        known.by_depth-order.ensures.value in
+    let (one, two, three, _, finished) = known.states.invariant in
+    all_finished known.args.trie.now files deep (omega only (facts.few, deep.0)) known.by_depth-order.result
+        facts.ordered
+      known.states.machine known.states.at (omega only (known.states-test.is, known.len.ensures.value))
+      (finished patterns words files deep)
+      (one ∙ ap (λ it. it * known.args.stride) files.own_long) (two ∙ files.own_long) (three ∙ files.own_long)

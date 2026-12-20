@@ -1,0 +1,115 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `classes.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Classing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Classes use
+    Marked, Numbered, classes_small, classes_sort, mark_more, mark_next, no_numbers, number_none, number_one
+from Rattle.aho_corasick.specs use fold
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same, same_or_not
+from native.List use get_elem?, length-set, set
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub classes-impl-Classes-new-bytes-preserved : needs.classes-impl-Classes-new-bytes-preserved-goal
+classes-impl-Classes-new-bytes-preserved known =
+    let used = known.bytes.used in
+    let b = known.element-pattern.value in
+    let ignores = known.args.ignores_case in
+    let (long, so_far) = known.bytes.invariant in
+    let is : known.fold.result ≡ fold ignores b = known.fold.ensures.value in
+    let next : known.i.result ≡ known.bytes.i + 1 = known.i.is in
+    let more =
+        mark_more ignores known.args.patterns.now known.patterns.p known.bytes.i b known.deref-pattern.result.now used
+          (omega only (is, long, known.fold.range)) known.element-pattern.is so_far in
+    (length-set used known.fold.result true ∙ long,
+      subst
+        (λ at. Marked ignores known.args.patterns.now known.patterns.p (set used at true)
+          × ((j a : ℕ) → j < known.i.result → get_elem? known.deref-pattern.result.now j ≡ some a
+            → get_elem? (set used at true) (fold ignores a) ≡ some true))
+        (sym is)
+        (more.0, λ j a less. more.1 j a (omega only (less, next))))
+
+pub classes-impl-Classes-new-patterns-preserved : needs.classes-impl-Classes-new-patterns-preserved-goal
+classes-impl-Classes-new-patterns-preserved known =
+    let (long, so_far) = known.bytes.invariant in
+    (omega only (known.p.is, known.patterns-test.is, known.len.ensures.value), long,
+      mark_next known.args.ignores_case known.args.patterns.now known.patterns.p known.p.result known.bytes.i
+        known.deref-pattern.result.now known.bytes.used
+        (known.element-patterns.is ∙ ap some (sym known.deref-pattern.ensures.value))
+        (omega only (known.bytes-test.is, known.len-2.ensures.value)) known.p.is so_far)
+
+pub classes-impl-Classes-new-number-init : needs.classes-impl-Classes-new-number-init-goal
+classes-impl-Classes-new-number-init known = (no_numbers known.patterns.used, omega)
+
+pub classes-impl-Classes-new-number-preserved : needs.classes-impl-Classes-new-number-preserved-goal
+classes-impl-Classes-new-number-preserved known =
+    let (numbered, _) = known.number.invariant in
+    let used = known.patterns.used in
+    let n = known.number.byte in
+    (subst (λ it. Numbered used it known.if-used.next known.if-used.numbers) (sym known.byte.is)
+      (elim known.if-used.branch [
+        | inl way ↦
+            subst (λ it. Numbered used (n + 1) it known.if-used.numbers) (sym (way.next-is ∙ way.next.is))
+              (subst (Numbered used (n + 1) (known.number.next + 1)) (sym way.numbers-is)
+                (number_one used n known.number.next known.number.numbers known.number-test.is numbered))
+        | inr way ↦
+            subst (λ it. Numbered used (n + 1) it known.if-used.numbers) (sym way.next-is)
+              (subst (Numbered used (n + 1) known.number.next) (sym way.numbers-is)
+                (number_none used n known.number.next known.number.numbers
+                  (known.element-used.is ∙ ap some way.if-used.is) numbered))
+      ]),
+      omega only (known.byte.is, known.number-test.is))
+
+pub classes-impl-Classes-new-fill-preserved : needs.classes-impl-Classes-new-fill-preserved-goal
+classes-impl-Classes-new-fill-preserved known =
+    let (long, _, filled) = known.fill.invariant in
+    let of = known.fill.of in
+    let at = known.fill.byte in
+    let value = known.element-numbers.value in
+    (length-set of at value ∙ long, omega only (known.byte.is, known.fill-test.is),
+      λ j less.
+        elim (same_or_not j at) [
+          | inl same ↦
+              ap (get_elem? (set of at value)) same ∙ at_set_same of at value (omega only (long, known.fill-test.is))
+              ∙ sym known.element-numbers.is
+              ∙ ap (get_elem? known.number.numbers)
+                (known.fold-2.ensures.value ∙ ap (fold known.args.ignores_case) (sym same))
+          | inr other ↦ at_set_other of at j value other ∙ filled j (omega only (less, known.byte.is, other))
+        ])
+
+fold_small : (ignores_case : Bool) (j : ℕ) → j < 256 → fold ignores_case j < 256
+fold_small false j small = small
+fold_small true j small = grind_qf
+
+pub classes-impl-Classes-new-returns-clause-sorts : needs.classes-impl-Classes-new-returns-clause-sorts-goal
+classes-impl-Classes-new-returns-clause-sorts known =
+    let (_, used_long, marked) = known.patterns.invariant in
+    let (_, _, filled) = known.fill.invariant in
+    let (numbered, _) = known.number.invariant in
+    classes_sort known.args.ignores_case known.args.patterns.now known.patterns.used known.number.next
+        known.number.numbers
+      known.fill.of used_long
+      (λ p pattern less. marked p pattern (omega only (less, known.patterns-test.is, known.len.ensures.value)))
+      (subst (λ it. Numbered known.patterns.used it known.number.next known.number.numbers)
+        (omega only (known.number-test.is, known.number.invariant.1)) numbered)
+      (λ j less. filled j (omega only (less, known.fill-test.is))) (fold_small known.args.ignores_case)
+
+pub classes-impl-Classes-new-returns-clause-small : needs.classes-impl-Classes-new-returns-clause-small-goal
+classes-impl-Classes-new-returns-clause-small known =
+    let (_, used_long, marked) = known.patterns.invariant in
+    let (_, _, filled) = known.fill.invariant in
+    let (numbered, _) = known.number.invariant in
+    classes_small known.args.ignores_case known.args.patterns.now known.patterns.used known.number.next
+        known.number.numbers
+      known.fill.of used_long
+      (λ p pattern less. marked p pattern (omega only (less, known.patterns-test.is, known.len.ensures.value)))
+      (subst (λ it. Numbered known.patterns.used it known.number.next known.number.numbers)
+        (omega only (known.number-test.is, known.number.invariant.1)) numbered)
+      (λ j less. filled j (omega only (less, known.fill-test.is))) (fold_small known.args.ignores_case)

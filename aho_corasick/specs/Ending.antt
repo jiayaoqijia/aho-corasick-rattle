@@ -1,0 +1,140 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The iterators end.
+mod Ending where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.specs.Matches use
+    Finding, FindingAll, FindsNext, Input, IsLater, Match, OverlappingSteps, Searcher, Steps
+from Rattle.core.specs.Traits.Iterator use Lifted
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.Bool use eqb
+from native.List use length
+from native.Nat use mul-le-mul_right
+from RattleGenerated.Prelude use min
+from std.Bool use cond
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Whether an empty match at `start` may still come.
+abbrev pub weight : (start : ℕ) → Option ℕ → ℕ
+weight start none = 1
+weight start (some last) = cond (eqb last start) 0 1
+
+light : (start : ℕ) (last : Option ℕ) → weight start last ≤ 1
+light start none = omega
+light start (some last) = grind
+
+weightless : (start : ℕ) → weight start (some start) ≡ 0
+weightless start = grind
+
+full : (start : ℕ) (last : Option ℕ) → (last ≡ some start → ⊥) → weight start last ≡ 1
+full start none _ = refl
+full start (some last) other =
+    let cases : (last ≡ start) ⊎ (last ≢ start) = omega in
+    elim cases [ inl same ↦ absurd (other (ap some same)) | inr differs ↦ grind ]
+
+-- No more matches than this come.
+abbrev pub at_most : Finding → ℕ
+at_most it = 2 * (it.input.end + 2 - it.input.start) + weight it.input.start it.last
+
+-- A match that isn't passed over ends later than where the search started, or it's the first one to end there.
+pub shrinks : (searcher : Searcher) (input : Input) (last : Option ℕ) (m : Match)
+    → FindsNext searcher input last (some m)
+    → 2 * (input.end + 2 - m.end) + weight m.end (some m.end) < 2 * (input.end + 2 - input.start) + weight input.start
+        last
+shrinks searcher input last m (inl (((w, _, ends, after, before, _, _), _), other)) =
+    let cases : (m.end ≡ input.start) ⊎ (input.start < m.end) = omega only (ends, after) in
+    elim cases [
+      | inl same ↦
+          let alone : weight input.start last ≡ 1 =
+              full input.start last
+                (λ is. other m refl (omega only (ends, after, same), is ∙ ap some (sym same))) in
+          omega only (same, alone, weightless m.end, before)
+      | inr later ↦ omega only (later, weightless m.end, before)
+    ]
+shrinks searcher input last m (inr (_, _, _, ((w, _, ends, after, before, _, _), _))) =
+    omega only (ends, after, before, weightless m.end)
+
+abbrev pub remaining {ℓ} : Remaining (Lifted {ℓ} Steps)
+remaining = record {
+  at_most = at_most;
+  shrinks = λ before m after step _.
+    subst (λ it. at_most it < at_most before) (sym step.lower.1)
+      (shrinks before.searcher before.input before.last m step.lower.0);
+}
+
+-- ---- All matches
+
+-- The place of a match in the order in which they come.
+abbrev pub rank : (end n : ℕ) → Option Match → ℕ
+rank end n none = 0
+rank end n (some m) = (m.end * (end + 1) + min m.start end) * n + min m.pattern (n - 1) + 1
+
+-- No more matches than this come.
+abbrev pub all_at_most : FindingAll → ℕ
+all_at_most it =
+    (it.input.end + 1) * (it.input.end + 1) * length it.searcher.patterns
+      - rank it.input.end (length it.searcher.patterns) it.last
+
+-- A digit of a higher place weighs more than all below it.
+higher : (n high other low : ℕ) → high < other → low < n → high * n + low < other * n
+higher n high other low less small =
+    let up : (high + 1) * n ≤ other * n = mul-le-mul_right n (omega only (less)) in omega only (up, small)
+
+pub grows : (end n : ℕ) (last : Option Match) (m : Match) → m.start ≤ end → m.pattern < n → IsLater last m
+    → rank end n last < rank end n (some m)
+grows end n none m start pattern _ = omega
+grows end n (some last) m start pattern later =
+    let here : min m.start end ≡ m.start = grind in
+    let named : min m.pattern (n - 1) ≡ m.pattern = grind in
+    let low : min last.start end < end + 1 = grind in
+    let little : min last.pattern (n - 1) < n = grind in
+    -- The places, without the patterns.
+    let place : (last.end * (end + 1) + min last.start end) * n + min last.pattern (n - 1)
+            < (m.end * (end + 1) + min m.start end) * n + min m.pattern (n - 1) =
+        elim later [
+          | inl sooner ↦
+              let up = higher (end + 1) last.end m.end (min last.start end) sooner low in
+              omega only
+                (higher n (last.end * (end + 1) + min last.start end) (m.end * (end + 1) + min m.start end)
+                    (min last.pattern (n - 1)) (omega only (up)) little)
+          | inr (same, inl longer) ↦
+              let as_is : min last.start end ≡ last.start = grind in
+              let up : last.end * (end + 1) + min last.start end < m.end * (end + 1) + min m.start end =
+                  omega only (ap (λ it. it * (end + 1)) same, longer, here, as_is) in
+              omega only
+                (higher n (last.end * (end + 1) + min last.start end) (m.end * (end + 1) + min m.start end)
+                    (min last.pattern (n - 1)) up little)
+          | inr (same, inr (equal, before)) ↦
+              let as_is : min last.pattern (n - 1) ≡ last.pattern = grind in
+              omega only
+                (ap (λ it. (it * (end + 1) + min last.start end) * n) same,
+                  ap (λ it. (m.end * (end + 1) + min it end) * n) equal, before, named, as_is)
+        ] in
+    omega only (place)
+
+pub most : (end n : ℕ) (m : Match) → m.start ≤ end → m.end ≤ end → m.pattern < n
+    → rank end n (some m) ≤ (end + 1) * (end + 1) * n
+most end n m start before pattern =
+    let named : min m.pattern (n - 1) < n = grind in
+    let here : min m.start end < end + 1 = grind in
+    let up = higher (end + 1) m.end (end + 1) (min m.start end) (omega only (before)) here in
+    omega only (higher n (m.end * (end + 1) + min m.start end) ((end + 1) * (end + 1)) (min m.pattern (n - 1)) up named)
+
+abbrev pub all_remaining {ℓ} : Remaining (Lifted {ℓ} OverlappingSteps)
+all_remaining = record {
+  at_most = all_at_most;
+  shrinks = λ before m after step _.
+    let ((w, is, ends, _, inside, _, _), later, _) = step.lower.0 in
+    let end = before.input.end in
+    let n = length before.searcher.patterns in
+    let named = at_bound before.searcher.patterns m.pattern is in
+    subst (λ it. all_at_most it < all_at_most before) (sym step.lower.1)
+      (omega only
+        (grows end n before.last m (omega only (ends, inside)) named later,
+          most end n m (omega only (ends, inside)) inside named));
+}

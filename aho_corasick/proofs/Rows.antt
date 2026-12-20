@@ -1,0 +1,113 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Rows of a table, and lists that grow at the end.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_end, at_front, at_set, at_set_other, at_set_same
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from native.List use
+    get_elem?, length, length-append, length-replicate, length-set, replicate, set, take, take-nil, take_of_length-le
+from native.Nat use mul-le-mul_right
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a slice of a vector has, the vector has. And a write to the slice is one to the vector.
+pub seen : {A : Type 0} {list read : List A} {value : A} (at : ℕ) → read ≡ list → get_elem? read at ≡ some value
+    → get_elem? list at ≡ some value
+seen at same there = ap (λ it. get_elem? it at) (sym same) ∙ there
+
+pub wrote : {A : Type 0} {list new before after : List A} (at : ℕ) (value : A) → before ≡ list → after ≡ new
+    → after ≡ set before at value → new ≡ set list at value
+wrote at value was is now = sym is ∙ now ∙ ap (λ it. set it at value) was
+
+pub below_row : (s t n : ℕ) → s < t → s * n + n ≤ t * n
+below_row s t n less =
+    let one : suc s * n ≤ t * n = mul-le-mul_right n less in
+    omega only (one)
+
+pub in_row : (s t n c : ℕ) → s < t → c < n → s * n + c < t * n
+in_row s t n c less small = omega only (below_row s t n less, small)
+
+pub same_entry : (s t n c d : ℕ) → c < n → d < n → s * n + c ≡ t * n + d → (s ≡ t) × (c ≡ d)
+same_entry s t n c d one two same =
+    let cases : (s ≡ t) ⊎ (s < t) ⊎ (t < s) = omega in
+    elim cases [
+      | inl is ↦ (is, omega only (same, ap (λ it. it * n) is))
+      | inr (inl less) ↦ absurd (omega only (below_row s t n less, one, same))
+      | inr (inr less) ↦ absurd (omega only (below_row t s n less, two, same))
+    ]
+
+-- What is at `i` after a push is what was there, or it's the new last one.
+pub pushed : {A : Type 0} (list : List A) (x : A) (i : ℕ) (y : A) → get_elem? (list ++ [ x ]) i ≡ some y
+    → ((i < length list) × (get_elem? list i ≡ some y)) ⊎ ((i ≡ length list) × (x ≡ y))
+pushed list x i y found =
+    let bound : i < length (list ++ [ x ]) = at_bound (list ++ [ x ]) i found in
+    let cases : (i < length list) ⊎ (i ≡ length list) = omega only (bound, length-append list [ x ]) in
+    elim cases [
+      | inl early ↦ inl (early, sym (at_front list [ x ] i early) ∙ found)
+      | inr last ↦
+          inr (last, same_some (sym (at_end list x) ∙ ap (get_elem? (list ++ [ x ])) (sym last) ∙ found))
+    ]
+
+pub still_there : {A : Type 0} (list : List A) (x : A) (i : ℕ) {y : A} → get_elem? list i ≡ some y
+    → get_elem? (list ++ [ x ]) i ≡ some y
+still_there list x i found = at_front list [ x ] i (at_bound list i found) ∙ found
+
+-- `table` with one entry written, and with a new row of zeros.
+pub record Grown (table grown : List ℕ) (entry value rows n : ℕ) : Type 0 where
+  pub long : length grown ≡ suc rows * n
+  pub written : get_elem? grown entry ≡ some value
+  pub front : (i t : ℕ) → i < rows * n → get_elem? grown i ≡ some t
+      → ((i ≡ entry) × (t ≡ value)) ⊎ ((i ≢ entry) × (get_elem? table i ≡ some t))
+  pub back : (i t : ℕ) → rows * n ≤ i → get_elem? grown i ≡ some t → t ≡ 0
+  pub keeps : (i t : ℕ) → i ≢ entry → get_elem? table i ≡ some t → get_elem? grown i ≡ some t
+
+pub grown : (table : List ℕ) (entry value rows n : ℕ) → length table ≡ rows * n → entry < rows * n
+    → Grown table (take ((rows + 1) * n) (set table entry value) ++ replicate
+        ((rows + 1) * n - length (set table entry value)) 0)
+      entry value rows n
+grown table entry value rows n long inside =
+    subst (λ it. Grown table (it ++ replicate ((rows + 1) * n - length (set table entry value)) 0) entry value rows n)
+      (sym (take_of_length-le (set table entry value) {i = (rows + 1) * n} (omega only (size, long))))
+      (record {
+        long =
+          length-append (set table entry value) (replicate more 0)
+          ∙ omega only (size, long, length-replicate {A = ℕ} more 0);
+        written =
+          at_front (set table entry value) (replicate more 0) entry (omega only (size, long, inside))
+          ∙ at_set_same table entry value (omega only (long, inside));
+        front = λ i t early found.
+          let there : get_elem? (set table entry value) i ≡ some t =
+              sym (at_front (set table entry value) (replicate more 0) i (omega only (size, long, early))) ∙ found in
+          elim (at_set table entry i value there) [
+            | inl (same, is) ↦ inl (same, is)
+            | inr (other, is) ↦ inr ((λ same. other (omega only (same))), is)
+          ];
+        back = λ i t late found.
+          let bound = at_bound (set table entry value ++ replicate more 0) i found in
+          let j : i ≡ length (set table entry value) + (i - rows * n) = omega only (size, long, late) in
+          let short : i - rows * n < more =
+              omega only (bound, length-append (set table entry value) (replicate more 0), length-replicate {A =
+                  ℕ} more 0, size, long, late) in
+          same_some (sym found ∙ at_back (set table entry value) (replicate more 0) i (i - rows * n) j
+              ∙ at_replicate more (i - rows * n) 0 short);
+        keeps = λ i t other found.
+          at_front (set table entry value) (replicate more 0) i (omega only (size, at_bound table i found))
+          ∙ at_set_other table entry i value other ∙ found;
+      })
+  where
+    size : length (set table entry value) ≡ length table
+    size = length-set table entry value
+    more : ℕ
+    more = (rows + 1) * n - length (set table entry value)
+
+-- Filling an empty list.
+pub zeroed : (n : ℕ) (old new : List ℕ) → old ≡ [] → new ≡ take n old ++ replicate (n - length old) 0
+    → new ≡ replicate n 0
+zeroed n old new empty is =
+    is ∙ ap (λ it. take n it ++ replicate (n - length it) 0) empty ∙ ap (λ it. it ++ replicate (n - 0) 0) (take-nil n)
+    ∙ ap (λ it. replicate it 0) (omega)

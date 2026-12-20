@@ -1,0 +1,97 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.aho_corasick.specs use Finds, Input, IsMatch, Match, Precedes, Searcher, fold, folded, whole
+from Rattle.aho_corasick.types use LeftmostLongest
+from Rattle.example.crate.needs use
+    operator_at-returns-clause-longest-goal, operator_at-returns-in_err-found-clause-nothing-goal
+from native.List use drop, get_elem?, length, length-take, take
+from std.Bool use false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- Where `operator_at` looks.
+front : List ℕ → Input
+front text = record { haystack = text; start = 0; end = length text; is_anchored = true }
+
+as_it_is : (bytes : List ℕ) → map (fold false) bytes ≡ bytes
+as_it_is [] = refl
+as_it_is (byte ∷ bytes) = ap (λ it. byte ∷ it) (as_it_is bytes)
+
+-- An operator that the text starts with is a match there.
+is_match : (operators : Searcher) (text : List ℕ) (q : ℕ) (other : List ℕ) → get_elem? operators.patterns q ≡ some other
+    → take (length other) text ≡ other
+    → IsMatch operators (front text) (record { pattern = q; start = 0; end = length other })
+unfolding front
+is_match operators text q other here same =
+    (other, here, omega, omega, omega only (length-take (length other) text, ap length same),
+      ap (folded operators.ignores_case) same, λ _. refl)
+
+-- What `find` says, for this input.
+finds : (operators : Searcher) (text : List ℕ) (input where_ asked : Input) (result : Option Match)
+    → input ≡ whole text → asked ≡ record input { is_anchored = true } → where_ ≡ asked
+    → Finds operators where_ result → Finds operators (front text) result
+unfolding front
+finds operators text input where_ asked result one two three is =
+    subst (λ it. Finds operators it result) (three ∙ two ∙ ap (λ it. record it { is_anchored = true }) one) is
+
+pub operator_at-returns-in_err-found-clause-nothing {𝓁} : operator_at-returns-in_err-found-clause-nothing-goal {𝓁}
+operator_at-returns-in_err-found-clause-nothing known _ q other here same =
+    let operators = known.args.operators.now in
+    let text = known.args.text.now in
+    let (where_, given, found) = known.find-found.ensures.value in
+    let is =
+        finds operators text known.new.result where_ known.anchored.result known.find-found.result
+            known.new.ensures.value
+          known.anchored.ensures.value given found in
+    let none_is : Finds operators (front text) none =
+        subst (Finds operators (front text)) known.in_err-found.is is in
+    none_is (record { pattern = q; start = 0; end = length other }) (is_match operators text q other here same)
+
+-- A match that is found is the longest of those that start there.
+longest : (operators : Searcher) (text : List ℕ) (m : Match) (p : ℕ) → operators.kind ≡ LeftmostLongest
+    → operators.ignores_case ≡ false → m.pattern ≡ p → Finds operators (front text) (some m)
+    → (own : List ℕ) × (get_elem? operators.patterns p ≡ some own) × (take (length own) text ≡ own)
+      × ((q : ℕ) (other : List ℕ) → get_elem? operators.patterns q ≡ some other → take (length other) text ≡ other
+        → length other ≤ length own)
+unfolding front
+longest operators text m p kind case p_is ((own, here, ends, _, _, same, anchored), wins) =
+    let starts : m.start ≡ 0 = anchored refl in
+    let exact : take (length own) text ≡ own =
+        sym (as_it_is (take (length own) text))
+        ∙ subst (λ it. map (fold false) (take (length own) (drop it text)) ≡ map (fold false) own) starts
+          (subst (λ it. folded it (take (length own) (drop m.start text)) ≡ folded it own) case same)
+        ∙ as_it_is own in
+    (own, ap (get_elem? operators.patterns) (sym p_is) ∙ here, exact, λ q other other_here other_same.
+      let rival : Match = record { pattern = q; start = 0; end = length other } in
+      elim (wins rival (is_match operators text q other other_here other_same)) [
+        | inl is ↦ omega only (ap (λ it. it.end) is, ends, starts)
+        | inr later ↦
+          elim (subst (λ it. Precedes it m rival) kind later) [
+            | inl before ↦ omega only (before, starts)
+            | inr (_, inl shorter) ↦ omega only (shorter, ends, starts)
+            | inr (_, inr (as_long, _)) ↦ omega only (as_long, ends, starts)
+          ]
+      ])
+
+pub operator_at-returns-clause-longest {𝓁} : operator_at-returns-clause-longest-goal {𝓁}
+operator_at-returns-clause-longest known p is =
+    let operators = known.args.operators.now in
+    let text = known.args.text.now in
+    let (where_, given, found) = known.find-found.ensures.value in
+    let all =
+        finds operators text known.new.result where_ known.anchored.result known.find-found.result
+            known.new.ensures.value
+          known.anchored.ensures.value given found in
+    let m = known.in_ok-found.field-0 in
+    longest operators text m p known.requires.0 known.requires.1
+      (sym known.pattern.ensures.value ∙ sym known.as_usize.ensures.value ∙ cc only is)
+      (subst (Finds operators (front text)) known.in_ok-found.is all)

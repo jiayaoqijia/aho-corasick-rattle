@@ -1,0 +1,58 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Bytes that the automaton doesn't have to tell apart.
+
+/// What a byte counts as: its lower-case letter if `ignores_case` is set, and else itself.
+#[inline(always)]
+pub(crate) fn fold(ignores_case: bool, byte: u8) -> u8
+    ensures { result ≡ specs.fold ignores_case byte }
+{
+    if ignores_case && 65 <= byte && byte <= 90 { byte + 32 } else { byte }
+}
+
+/// A class for each byte. All bytes that are in no pattern have class 0.
+#[derive(Drop)]
+pub(crate) struct Classes {
+    pub(crate) of: [u16; 256],
+    /// All classes are below it.
+    pub(crate) count: usize,
+}
+
+impl Classes {
+    pub(crate) fn new(patterns: &[Vec<u8>], ignores_case: bool) -> Classes
+        ensures sorts { specs.automaton.Sorts (specs.fold ignores_case) result.of patterns.now }
+        ensures small { (byte : ℕ) → byte < 256 → specs.automaton.class result.of byte < result.count }
+        ensures count { (0 < result.count) × (result.count ≤ 257) }
+    {
+        let mut used = [false; 256];
+        let mut p = 0;
+        'patterns: while p < patterns.len() {
+            let pattern: &[u8] = &patterns[p];
+            let mut i = 0;
+            'bytes: while i < pattern.len() {
+                used[fold(ignores_case, pattern[i]) as usize] = true;
+                i += 1;
+            }
+            p += 1;
+        }
+        // A number for each byte that some pattern has, from 1 up.
+        let mut numbers = [0u16; 256];
+        let mut next = 1;
+        let mut byte = 0;
+        'number: while byte < 256 {
+            if used[byte] {
+                numbers[byte] = next;
+                next += 1;
+            }
+            byte += 1;
+        }
+        let mut of = [0u16; 256];
+        byte = 0;
+        'fill: while byte < 256 {
+            of[byte] = numbers[fold(ignores_case, byte as u8) as usize];
+            byte += 1;
+        }
+        Classes { of, count: next as usize }
+    }
+}

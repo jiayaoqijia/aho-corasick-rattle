@@ -1,0 +1,151 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! From patterns to the automaton that searches for them.
+
+ghost { from native.List use get_elem? as at };
+
+use crate::classes::Classes;
+use crate::follow::followers;
+use crate::machine::Machine;
+use crate::prefilter::Starts;
+use crate::search::{AhoCorasick, LOOK};
+use crate::trie::Trie;
+use crate::MatchKind;
+use std::cell::Seen;
+use std::marker::Model;
+
+/// There are too many patterns, or they are too long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildError(());
+
+/// How to search. A contract sees the two settings.
+#[derive(Clone, Copy, Debug)]
+pub struct AhoCorasickBuilder {
+    kind: MatchKind,
+    ignores_case: bool,
+}
+
+impl Model for AhoCorasickBuilder {
+    ghost Value = { specs.Settings };
+    ghost AhoCorasickBuilder = { λ kind ignores_case. record { kind = kind; ignores_case = ignores_case } };
+}
+
+/// Puts the place of its row for each state in the table, and the bit `LOOK` if the search has to look at the state. It
+/// looks at state 1 if it can skip text there.
+fn pack(table: &mut [u32], out: &[u32], shift: u32, skips: bool)
+    requires { (shift < 32) × (length out.now * 2 ^ shift ≤ 2 ^ 31) }
+    requires states { (i t : ℕ) → at table.old i ≡ Some t → t < length out.now }
+    ensures {
+        (length table.new ≡ length table.old)
+        × ((i t : ℕ) → at table.old i ≡ Some t
+          → (e : ℕ) × (at table.new i ≡ Some e) × specs.automaton.Packs out.now (2 ^ shift) t e)
+    }
+{
+    let mut i = 0;
+    while i < table.len() {
+        let t = table[i];
+        let place = t << shift;
+        table[i] = if t == 0 || (t == 1 && skips) || out[t as usize] != 0 { place + LOOK } else { place };
+        i += 1;
+    }
+}
+
+impl AhoCorasickBuilder {
+    /// The kind is `Standard` at first, and case counts.
+    pub fn new() -> AhoCorasickBuilder
+        ensures { result ≡ record { kind = types.Standard; ignores_case = false } }
+    {
+        AhoCorasickBuilder { kind: MatchKind::Standard, ignores_case: false }
+    }
+
+    pub fn match_kind(&mut self, kind: MatchKind) -> &mut AhoCorasickBuilder
+        ensures { (result.old ≡ record self.old { kind = kind }) × (self.new ≡ result.new) }
+    {
+        self.kind = kind;
+        self
+    }
+
+    /// Whether `a` to `z` and `A` to `Z` count as the same letters.
+    pub fn ascii_case_insensitive(&mut self, yes: bool) -> &mut AhoCorasickBuilder
+        ensures { (result.old ≡ record self.old { ignores_case = yes }) × (self.new ≡ result.new) }
+    {
+        self.ignores_case = yes;
+        self
+    }
+
+    /// An automaton for these patterns. Their numbers are their indices.
+    pub fn build<P: AsRef<[u8]>>(&self, patterns: &[P]) -> Result<AhoCorasick, BuildError>
+        ensures {
+            (made : specs.Searcher) → result ≡ Ok made
+            → (made.kind ≡ self.now.kind) × (made.ignores_case ≡ self.now.ignores_case)
+              × specs.AreBytes P-AsSlice.as_ref_gives patterns.now made.patterns
+        }
+        ensures error { specs.FailsIfLarge P-AsSlice.as_ref_gives patterns.now result }
+    {
+        let mut lists = Vec::with_capacity(patterns.len());
+        let mut copied = 0;
+        'copy: while copied < patterns.len() {
+            lists.push(Vec::from(patterns[copied].as_ref()));
+            copied += 1;
+        }
+        self.build_from(lists)
+    }
+
+    fn build_from(&self, patterns: Vec<Vec<u8>>) -> Result<AhoCorasick, BuildError>
+        ensures {
+            (made : specs.Searcher) → result ≡ Ok made
+            → made ≡ record { kind = self.now.kind; ignores_case = self.now.ignores_case; patterns = patterns }
+        }
+        ensures error { (error : _) → result ≡ Err error → specs.TooLarge patterns }
+    {
+        if patterns.len() >= 0x7fff_ffff {
+            return Err(BuildError(()));
+        }
+        let starts = Starts::new(&patterns, self.ignores_case);
+        let classes = Classes::new(&patterns, self.ignores_case);
+        let mut shift = 0;
+        let mut stride = 1;
+        'widen: while stride < classes.count {
+            stride *= 2;
+            shift += 1;
+        }
+        let limit: usize = 0x8000_0000 >> shift;
+        let mut trie = Trie::new(stride);
+        let mut lens = Vec::with_capacity(patterns.len());
+        let mut p = 0;
+        'insert: while p < patterns.len() {
+            let len = patterns[p].len();
+            if len > limit - trie.own.len() {
+                return Err(BuildError(()));
+            }
+            trie.insert(self.kind, &classes.of, stride, &patterns, p);
+            lens.push(len as u32);
+            p += 1;
+        }
+        let machine = Machine::new(&trie, stride, self.kind);
+        let Machine { table, out, fail } = machine;
+        let mut table = table;
+        pack(&mut table, &out, shift, starts.is_some());
+        let Trie { table: _, own: _, depth, homes } = trie;
+        let after = match self.kind {
+            MatchKind::Standard => followers(&homes, &fail, &out),
+            MatchKind::LeftmostFirst => Vec::new(),
+            MatchKind::LeftmostLongest => Vec::new(),
+        };
+        let seen = Seen::of(&patterns);
+        Ok(AhoCorasick {
+            classes: classes.of,
+            shift,
+            table,
+            out,
+            depth,
+            lens,
+            after,
+            kind: self.kind,
+            ignores_case: self.ignores_case,
+            starts,
+            patterns: seen,
+        })
+    }
+}

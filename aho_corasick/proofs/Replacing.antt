@@ -1,0 +1,202 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `replace.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Replacing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Written use Holds, ends_with, its_place, leaves, replaces
+from Rattle.aho_corasick.specs use CutsChar, Replaced
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.core.specs.Traits.Clone use all_equal
+from Rattle.std.contracts use string-String-read-Hidden
+from native.List use drop, drop-take, get_elem?, take
+from std.Bool use false≢true
+from std.List use List, ◌++◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- A piece of a text, as the spec and as the library have it.
+piece : (start end : ℕ) (text : List ℕ) → drop start (take end text) ≡ take (end - start) (drop start text)
+piece start end text = drop-take start end text
+
+appended : {old added text new : List ℕ} → new ≡ old ++ added → added ≡ text → new ≡ old ++ text
+appended {old} is same = is ∙ ap (λ it. old ++ it) same
+
+-- ---- `replace_all`
+
+mod _ ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ where
+  pub replace-impl-AhoCorasick-replace_all-in_bounds-replace_with :
+      needs.replace-impl-AhoCorasick-replace_all-in_bounds-replace_with-goal
+  replace-impl-AhoCorasick-replace_all-in_bounds-replace_with g known =
+      omega only
+        (its_place (CutsChar known.args.haystack.now) g.B-AsStr.as_ref_gives known.args.replace_with.now
+            known.args.self.now
+          known.args.haystack.now known.replace.new known.replace.done known.replace.matches known.replace.invariant.0
+          known.next.result known.borrow-next.new known.next.ensures.value.lower known.in-Some.field-0 known.in-Some.is,
+          known.as_usize.ensures.value, ap (λ it. it) known.pattern.ensures.value, known.requires)
+
+  pub replace-impl-AhoCorasick-replace_all-replace-preserved :
+      needs.replace-impl-AhoCorasick-replace_all-replace-preserved-goal
+  replace-impl-AhoCorasick-replace_all-replace-preserved g known =
+      let text = known.args.haystack.now in
+      let m = known.in-Some.field-0 in
+      elim known.after-if-is_char_boundary.branch [
+        | inl way ↦
+            let first : IsBoundary text m.start =
+                subst (IsBoundary text) known.start.ensures.value
+                  (known.is_char_boundary.ensures.value.0 way.if-is_char_boundary.is) in
+            let second : IsBoundary text known.end.result =
+                way.is_char_boundary-then-is_char_boundary.ensures.value.0
+                  way.if-is_char_boundary-then-is_char_boundary.is in
+            let done_is : m.end ≡ known.after-if-is_char_boundary.done =
+                sym (way.done-is ∙ known.end.ensures.value.0) in
+            let new_is :
+                (known.replace.new ++ take (m.start - known.replace.done) (drop known.replace.done text))
+                  ++ way.as_ref.result.now
+                ≡ known.after-if-is_char_boundary.new =
+                sym
+                  (way.new-is ∙ way.push_str-then-is_char_boundary.ensures.value
+                    ∙ ap (λ it. it ++ way.as_ref.result.now)
+                      (appended way.push_str.ensures.value
+                        (way.index.ensures.value ∙ piece known.replace.done known.start.result text
+                          ∙ ap (λ it. take (it - known.replace.done) (drop known.replace.done text))
+                            known.start.ensures.value))) in
+            let place : get_elem? known.args.replace_with.now m.pattern ≡ some way.element-replace_with.value =
+                ap (get_elem? known.args.replace_with.now)
+                  (sym (way.as_usize.ensures.value ∙ way.pattern.ensures.value))
+                  ∙ way.element-replace_with.is in
+            (subst
+                (λ it. Holds (CutsChar text) g.B-AsStr.as_ref_gives known.args.replace_with.now known.args.self.now text
+                  it known.after-if-is_char_boundary.done known.borrow-next.new)
+                new_is
+                (subst
+                  (λ it. Holds (CutsChar text) g.B-AsStr.as_ref_gives known.args.replace_with.now known.args.self.now
+                      text
+                    ((known.replace.new ++ take (m.start - known.replace.done) (drop known.replace.done text))
+                      ++ way.as_ref.result.now)
+                    it known.borrow-next.new)
+                  done_is
+                  (replaces (CutsChar known.args.haystack.now) g.B-AsStr.as_ref_gives known.args.replace_with.now
+                      known.args.self.now
+                    known.args.haystack.now known.replace.new known.replace.done known.replace.matches
+                        known.replace.invariant.0
+                    known.next.result known.borrow-next.new known.next.ensures.value.lower m
+                        way.element-replace_with.value way.as_ref.result.now
+                    known.in-Some.is (λ cuts. cuts (first, subst (IsBoundary text) known.end.ensures.value.0 second))
+                        place
+                    way.as_ref.ensures.value)),
+              subst (IsBoundary text) (sym way.done-is) second)
+        | inr way ↦
+            let cuts : CutsChar text m =
+                λ (first, second).
+                  elim way.not-then-is_char_boundary.branch [
+                    | inl one ↦
+                        false≢true
+                          (sym one.if-is_char_boundary.is
+                            ∙ known.is_char_boundary.ensures.value.1
+                              (subst (IsBoundary text) (sym known.start.ensures.value) first))
+                    | inr two ↦
+                        false≢true
+                          (sym two.if-is_char_boundary-then-is_char_boundary.is
+                            ∙ two.is_char_boundary-then-is_char_boundary.ensures.value.1
+                              (subst (IsBoundary text) (sym known.end.ensures.value.0) second))
+                  ] in
+            (subst
+                (λ it. Holds (CutsChar text) g.B-AsStr.as_ref_gives known.args.replace_with.now known.args.self.now text
+                  it known.after-if-is_char_boundary.done known.borrow-next.new)
+                (sym way.new-is)
+                (subst
+                  (λ it. Holds (CutsChar text) g.B-AsStr.as_ref_gives known.args.replace_with.now known.args.self.now
+                      text
+                    known.replace.new it known.borrow-next.new)
+                  (sym way.done-is)
+                  (leaves (CutsChar known.args.haystack.now) g.B-AsStr.as_ref_gives known.args.replace_with.now
+                      known.args.self.now
+                    known.args.haystack.now known.replace.new known.replace.done known.replace.matches
+                        known.replace.invariant.0
+                    known.next.result known.borrow-next.new known.next.ensures.value.lower m known.in-Some.is cuts)),
+              subst (IsBoundary text) (sym way.done-is) known.replace.invariant.1)
+      ]
+
+  pub replace-impl-AhoCorasick-replace_all-returns : needs.replace-impl-AhoCorasick-replace_all-returns-goal
+  replace-impl-AhoCorasick-replace_all-returns g known =
+      let text = known.args.haystack.now in
+      let (all, finds, is) =
+          ends_with (CutsChar known.args.haystack.now) g.B-AsStr.as_ref_gives known.args.replace_with.now
+              known.args.self.now
+            known.args.haystack.now known.replace.new known.replace.done known.replace.matches known.replace.invariant.0
+            known.next.result known.borrow-next.new known.next.ensures.value.lower known.in-None.is in
+      (all, finds,
+        subst
+          (Replaced (CutsChar text) g.B-AsStr.as_ref_gives known.args.replace_with.now text 0 all)
+          (sym (appended known.push_str-2.ensures.value known.index-2.ensures.value)) is)
+
+-- ---- `replace_all_bytes`
+
+pub replace-impl-AhoCorasick-replace_all_bytes-in_bounds-replace_with :
+    needs.replace-impl-AhoCorasick-replace_all_bytes-in_bounds-replace_with-goal
+replace-impl-AhoCorasick-replace_all_bytes-in_bounds-replace_with g known =
+    omega only
+      (its_place (λ _. ⊥) g.B-AsSlice.as_ref_gives known.args.replace_with.now known.args.self.now
+        known.args.haystack.now known.replace.new known.replace.done known.replace.matches known.replace.invariant
+        known.next.result known.borrow-next.new known.next.ensures.value.lower known.in-Some.field-0 known.in-Some.is,
+        known.as_usize.ensures.value, ap (λ it. it) known.pattern.ensures.value, known.requires)
+
+pub replace-impl-AhoCorasick-replace_all_bytes-replace-preserved :
+    needs.replace-impl-AhoCorasick-replace_all_bytes-replace-preserved-goal
+replace-impl-AhoCorasick-replace_all_bytes-replace-preserved g known =
+    let text = known.args.haystack.now in
+    let m = known.in-Some.field-0 in
+    let (one, one_is, first) = known.extend_from_slice.ensures.value in
+    let (two, two_is, second) = known.extend_from_slice-in-Some.ensures.value in
+    let new_is :
+        (known.replace.new ++ take (m.start - known.replace.done) (drop known.replace.done text))
+          ++ known.as_ref.result.now
+        ≡ known.borrow-extend_from_slice-in-Some.new =
+        sym
+          (appended second (all_equal {A = ℕ} (λ _ _ equal. equal) known.as_ref.result.now two two_is)
+            ∙ ap (λ it. it ++ known.as_ref.result.now)
+              (appended first
+                (all_equal {A = ℕ} (λ _ _ equal. equal) known.index.result.now one one_is
+                  ∙ known.index.ensures.value ∙ piece known.replace.done known.start.result text
+                  ∙ ap (λ it. take (it - known.replace.done) (drop known.replace.done text))
+                    known.start.ensures.value))) in
+    let place : get_elem? known.args.replace_with.now m.pattern ≡ some known.element-replace_with.value =
+        ap (get_elem? known.args.replace_with.now)
+          (sym (known.as_usize.ensures.value ∙ known.pattern.ensures.value))
+          ∙ known.element-replace_with.is in
+    subst
+      (λ it. Holds (λ _. ⊥) g.B-AsSlice.as_ref_gives known.args.replace_with.now known.args.self.now text it
+        known.end-done.result known.borrow-next.new)
+      new_is
+      (subst
+        (λ it. Holds (λ _. ⊥) g.B-AsSlice.as_ref_gives known.args.replace_with.now known.args.self.now text
+          ((known.replace.new ++ take (m.start - known.replace.done) (drop known.replace.done text))
+            ++ known.as_ref.result.now)
+          it known.borrow-next.new)
+        (sym known.end-done.ensures.value.0)
+        (replaces (λ _. ⊥) g.B-AsSlice.as_ref_gives known.args.replace_with.now known.args.self.now
+            known.args.haystack.now known.replace.new known.replace.done known.replace.matches known.replace.invariant
+            known.next.result known.borrow-next.new known.next.ensures.value.lower m known.element-replace_with.value
+                known.as_ref.result.now known.in-Some.is
+          (λ never. never) place known.as_ref.ensures.value))
+
+pub replace-impl-AhoCorasick-replace_all_bytes-returns : needs.replace-impl-AhoCorasick-replace_all_bytes-returns-goal
+replace-impl-AhoCorasick-replace_all_bytes-returns g known =
+    let text = known.args.haystack.now in
+    let (all, finds, is) =
+        ends_with (λ _. ⊥) g.B-AsSlice.as_ref_gives known.args.replace_with.now known.args.self.now
+          known.args.haystack.now known.replace.new known.replace.done known.replace.matches known.replace.invariant
+          known.next.result known.borrow-next.new known.next.ensures.value.lower known.in-None.is in
+    let (rest, rest_is, last) = known.extend_from_slice-2.ensures.value in
+    (all, finds,
+      subst (Replaced (λ _. ⊥) g.B-AsSlice.as_ref_gives known.args.replace_with.now text 0 all)
+        (sym
+          (appended last
+            (all_equal {A = ℕ} (λ _ _ equal. equal) known.index-2.result.now rest rest_is
+              ∙ known.index-2.ensures.value)))
+        is)

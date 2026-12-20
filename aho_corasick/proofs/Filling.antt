@@ -1,0 +1,118 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One state's row is filled in, symbol by symbol.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.specs.Automaton use Named, Passes, RowUpTo
+from Rattle.aho_corasick.types use machine-Machine, trie-Trie
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set, at_set_other, at_set_same, same_or_not
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {stops : Bool} {stride first s f c : ℕ} {trie : trie-Trie} {before : machine-Machine} (mid : machine-Machine)
+    (so_far : RowUpTo stops stride first s f c trie before mid) (t g : ℕ)
+    (child : get_elem? trie.table (s * stride + c) ≡ some t) (passes : Passes before.table stride first s f c g)
+    (inside : s * stride + c < length mid.table) where
+  -- The new entry, and what was there before.
+  row_next : (v : ℕ) → ((t ≡ 0) × (v ≡ g)) ⊎ ((t ≢ 0) × (v ≡ t)) → (d : ℕ) → d < c + 1
+      → (u : ℕ) × (h : ℕ) × (w : ℕ) × (get_elem? trie.table (s * stride + d) ≡ some u)
+        × Passes before.table stride first s f d h
+        × (get_elem? (set mid.table (s * stride + c) v) (s * stride + d) ≡ some w)
+        × (((u ≡ 0) × (w ≡ h)) ⊎ ((u ≢ 0) × (w ≡ u)))
+  row_next v way d less =
+      elim (same_or_not d c) [
+        | inl same ↦
+            subst
+              (λ it. (u : ℕ) × (h : ℕ) × (w : ℕ) × (get_elem? trie.table (s * stride + it) ≡ some u)
+                × Passes before.table stride first s f it h
+                × (get_elem? (set mid.table (s * stride + c) v) (s * stride + it) ≡ some w)
+                × (((u ≡ 0) × (w ≡ h)) ⊎ ((u ≢ 0) × (w ≡ u))))
+              (sym same)
+              (t, g, v, child, passes, at_set_same mid.table (s * stride + c) v inside, way)
+        | inr other ↦
+            let (u, h, w, one, two, three, four) = so_far.row d (omega only (less, other)) in
+            (u, h, w, one, two,
+              at_set_other mid.table (s * stride + c) (s * stride + d) v (λ is. other (omega only (is))) ∙ three, four)
+      ]
+
+  others_next : (v j : ℕ) → (j < s * stride) ⊎ (s * stride + (c + 1) ≤ j)
+      → get_elem? (set mid.table (s * stride + c) v) j ≡ get_elem? before.table j
+  others_next v j away =
+      elim away [
+        | inl early ↦
+            at_set_other mid.table (s * stride + c) j v (λ is. absurd (omega only (is, early)))
+                ∙ so_far.others j (inl early)
+        | inr late ↦
+            at_set_other mid.table (s * stride + c) j v (λ is. absurd (omega only (is, late)))
+            ∙ so_far.others j (inr (omega only (late)))
+      ]
+
+  pub no_child_next : t ≡ 0
+      → RowUpTo stops stride first s f (c + 1) trie before
+        (record { table = set mid.table (s * stride + c) g; out = mid.out; fail = mid.fail })
+  no_child_next none_there =
+      record {
+        table_long = length-set mid.table (s * stride + c) g ∙ so_far.table_long;
+        fail_long = so_far.fail_long;
+        same_out = so_far.same_out;
+        others = others_next g;
+        row = row_next g (inl (none_there, refl));
+        fails = λ u h there.
+          elim (so_far.fails u h there) [
+            | inl (old, not_one) ↦
+                inl
+                  (old, λ d less is_u.
+                    elim (same_or_not d c) [
+                      | inl same ↦
+                          u_is_t u (subst (λ it. get_elem? trie.table (s * stride + it) ≡ some u) same is_u)
+                      | inr other ↦ not_one d (omega only (less, other)) is_u
+                    ])
+            | inr (d, k, less, one, two, three, four) ↦ inr (d, k, omega only (less), one, two, three, four)
+          ];
+      }
+    where
+      u_is_t : (u : ℕ) → get_elem? trie.table (s * stride + c) ≡ some u → u ≡ 0
+      u_is_t u is_u = same_some (sym is_u ∙ child) ∙ none_there
+
+  pub child_next : t ≢ 0 → (v : ℕ)
+      → (Named stops trie.own t × (v ≡ 0)) ⊎ ((Named stops trie.own t → ⊥) × (v ≡ g))
+      → RowUpTo stops stride first s f (c + 1) trie before
+        (record { table = set mid.table (s * stride + c) t; out = mid.out; fail = set mid.fail t v })
+  child_next alive v way =
+      record {
+        table_long = length-set mid.table (s * stride + c) t ∙ so_far.table_long;
+        fail_long = length-set mid.fail t v ∙ so_far.fail_long;
+        same_out = so_far.same_out;
+        others = others_next t;
+        row = row_next t (inr (alive, refl));
+        fails = λ u h there.
+          elim (at_set mid.fail t u v there) [
+            | inl (same, is) ↦
+                inr
+                  (c, g, omega, child ∙ ap some (sym same), (λ none_there. alive (sym same ∙ none_there)), passes,
+                    subst (λ it. (Named stops trie.own it × (h ≡ 0))
+                        ⊎ ((Named stops trie.own it → ⊥) × (h ≡ g))) (sym same)
+                      (subst (λ it. (Named stops trie.own t × (it ≡ 0))
+                          ⊎ ((Named stops trie.own t → ⊥) × (it ≡ g))) (sym is) way))
+            | inr (other, old) ↦
+                elim (so_far.fails u h old) [
+                  | inl (first, not_one) ↦
+                      inl
+                        (first, λ d less is_u.
+                          elim (same_or_not d c) [
+                            | inl same ↦
+                                absurd
+                                  (other
+                                    (same_some
+                                      (sym is_u ∙ ap (λ it. get_elem? trie.table (s * stride + it)) same ∙ child)))
+                            | inr before ↦ not_one d (omega only (less, before)) is_u
+                          ])
+                  | inr (d, k, less, one, two, three, four) ↦ inr (d, k, omega only (less), one, two, three, four)
+                ]
+          ];
+      }

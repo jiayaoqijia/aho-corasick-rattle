@@ -1,0 +1,190 @@
+// Copyright 2026 The aho-corasick-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Where a search looks.
+
+use crate::found::Span;
+use std::marker::Model;
+use std::ops::Range;
+
+/// Whether a match has to start where the search does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchored {
+    No,
+    Yes,
+}
+
+/// A text, and the part of it to search. A text alone converts into one that searches all of it, from any start.
+#[derive(Clone, Copy)]
+pub struct Input<'h> {
+    haystack: &'h [u8],
+    start: usize,
+    end: usize,
+    is_anchored: bool,
+
+    ghost within: { (end ≤ length haystack.now) × (start ≤ end + 1) },
+}
+
+impl<'h> Model for Input<'h> {
+    ghost Value = { specs.Input };
+    ghost Input = {
+        λ haystack start end is_anchored.
+          record { haystack = haystack.now; start = start; end = end; is_anchored = is_anchored }
+    };
+}
+
+impl<'h> Input<'h> {
+    #[inline(always)]
+    pub(crate) fn of(haystack: &'h [u8]) -> Input<'h>
+        ensures { result ≡ specs.whole haystack.now }
+    {
+        Input { haystack, start: 0, end: haystack.len(), is_anchored: false }
+    }
+
+    /// The whole text.
+    #[inline(always)]
+    pub fn new<T: Into<Input<'h>>>(haystack: T) -> Input<'h>
+        ensures { T-Into.into_gives haystack result }
+    {
+        haystack.into()
+    }
+
+    /// Only this part of the text is searched. If `start` is `end + 1`, then nothing is found.
+    #[inline]
+    pub fn span<S: Into<Span>>(self, span: S) -> Input<'h>
+        requires {
+            (it : types.found-Span) → S-Into.into_gives span it
+            → (it.end ≤ length self.haystack) × (it.start ≤ it.end + 1)
+        }
+        ensures {
+            (it : types.found-Span) × S-Into.into_gives span it
+            × (result ≡ record self { start = it.start; end = it.end })
+        }
+    {
+        let span = span.into();
+        Input { haystack: self.haystack, start: span.start, end: span.end, is_anchored: self.is_anchored }
+    }
+
+    /// As `span`.
+    #[inline]
+    pub fn range(self, range: Range<usize>) -> Input<'h>
+        requires { (range.end ≤ length self.haystack) × (range.start ≤ range.end + 1) }
+        ensures { result ≡ record self { start = range.start; end = range.end } }
+    {
+        Input { haystack: self.haystack, start: range.start, end: range.end, is_anchored: self.is_anchored }
+    }
+
+    #[inline(always)]
+    pub(crate) fn starting_at(self, start: usize) -> Input<'h>
+        requires { start ≤ self.end + 1 }
+        ensures { result ≡ record self { start = start } }
+    {
+        Input { haystack: self.haystack, start, end: self.end, is_anchored: self.is_anchored }
+    }
+
+    #[inline]
+    pub fn anchored(self, mode: Anchored) -> Input<'h>
+        ensures { result ≡ record self { is_anchored = specs.is_anchored mode } }
+    {
+        let is_anchored = match mode {
+            Anchored::No => false,
+            Anchored::Yes => true,
+        };
+        Input { haystack: self.haystack, start: self.start, end: self.end, is_anchored }
+    }
+
+    #[inline(always)]
+    pub fn haystack(&self) -> &'h [u8]
+        ensures { result.now ≡ self.now.haystack }
+    {
+        self.haystack
+    }
+
+    #[inline(always)]
+    pub fn start(&self) -> usize
+        ensures { (result ≡ self.now.start) × (self.now.start ≤ self.now.end + 1) }
+    {
+        self.start
+    }
+
+    #[inline(always)]
+    pub fn end(&self) -> usize
+        ensures { (result ≡ self.now.end) × (self.now.end ≤ length self.now.haystack) }
+    {
+        self.end
+    }
+
+    #[inline]
+    pub fn get_span(&self) -> Span
+        ensures { result ≡ record { start = self.now.start; end = self.now.end } }
+    {
+        Span { start: self.start, end: self.end }
+    }
+
+    #[inline]
+    pub fn get_range(&self) -> Range<usize>
+        ensures { result ≡ record { start = self.now.start; end = self.now.end } }
+    {
+        self.start..self.end
+    }
+
+    #[inline]
+    pub fn get_anchored(&self) -> Anchored
+        ensures { specs.is_anchored result ≡ self.now.is_anchored }
+    {
+        if self.is_anchored { Anchored::Yes } else { Anchored::No }
+    }
+
+    /// Whether the start is past the end.
+    #[inline(always)]
+    pub fn is_done(&self) -> bool
+        ensures { result ≡ ltb self.now.end self.now.start }
+    {
+        self.start > self.end
+    }
+}
+
+impl<'h> From<&'h [u8]> for Input<'h> {
+    ghost from_gives = { λ haystack it. it ≡ specs.whole haystack.now };
+
+    #[inline(always)]
+    fn from(haystack: &'h [u8]) -> Input<'h> {
+        Input::of(haystack)
+    }
+}
+
+impl<'h> From<&'h str> for Input<'h> {
+    ghost from_gives = { λ haystack it. it ≡ specs.whole haystack.now };
+
+    #[inline(always)]
+    fn from(haystack: &'h str) -> Input<'h> {
+        Input::of(haystack.as_bytes())
+    }
+}
+
+impl<'h> From<&'h String> for Input<'h> {
+    ghost from_gives = { λ haystack it. it ≡ specs.whole haystack.now };
+
+    #[inline(always)]
+    fn from(haystack: &'h String) -> Input<'h> {
+        Input::of(haystack.as_bytes())
+    }
+}
+
+impl<'h> From<&'h Vec<u8>> for Input<'h> {
+    ghost from_gives = { λ haystack it. it ≡ specs.whole haystack.now };
+
+    #[inline(always)]
+    fn from(haystack: &'h Vec<u8>) -> Input<'h> {
+        Input::of(haystack)
+    }
+}
+
+impl<'h, const N: usize> From<&'h [u8; N]> for Input<'h> {
+    ghost from_gives = { λ haystack it. it ≡ specs.whole haystack.now };
+
+    #[inline(always)]
+    fn from(haystack: &'h [u8; N]) -> Input<'h> {
+        Input::of(haystack)
+    }
+}

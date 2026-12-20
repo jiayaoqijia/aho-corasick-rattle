@@ -1,0 +1,52 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Where an iterator over all matches is. Only the proofs use this.
+mod Walking where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌≤◌
+from Rattle.aho_corasick.specs.Automaton use AreAfter, IsReady, LeadsTo, as_symbols, symbols
+from Rattle.aho_corasick.specs.Matches use FindsAfter, IsLater, IsMatch, Match, Searcher, fold, part
+from Rattle.aho_corasick.types use Standard
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+mod _ (ignores_case : Bool) (patterns : List (List ℕ)) (classes : List ℕ) (haystack : List ℕ) (start end : ℕ) where
+  abbrev pub of_kind : Searcher
+  of_kind = record { kind = Standard; ignores_case = ignores_case; patterns = patterns }
+
+  -- `next` is the number of the next match's pattern, plus 1, and that match ends at `at`. If it's 0, then each match
+  -- that ends at `at` or before isn't later than `last`.
+  abbrev pub Waits : (lens : List ℕ) (last : Option Match) (at next : ℕ) → Type 0
+  Waits lens last at zero =
+      ((m : Match) → IsMatch of_kind (part haystack start end) m → m.end ≤ at → IsLater last m → ⊥)
+      × ((m : Match) → IsMatch of_kind (part haystack start end) m → suc at ≤ m.end → IsLater last m)
+  Waits lens last at (suc p) =
+      (len : ℕ) × (get_elem? lens p ≡ some len) × (len ≤ at)
+      × FindsAfter of_kind (part haystack start end) last (some (record { pattern = p; start = at - len; end = at }))
+
+  -- The search has read the text from `base` up to `at`, and no match that ends at `at` or later starts before that.
+  pub record IsAt (stride : ℕ) (words : List (List ℕ)) (lens : List ℕ) (row at next : ℕ) (last : Option Match) : Type 0
+      where
+    pub base : ℕ
+    pub state : ℕ
+    pub order : (start ≤ base) × (base ≤ at) × (at ≤ end)
+    pub row_is : row ≡ state * stride
+    pub is_state : suc state ≤ length words
+    pub leads : LeadsTo Standard (as_symbols classes patterns) words 0
+        (symbols classes (take (at - base) (drop base haystack))) state
+    pub none_started : (m : Match) → IsMatch of_kind (part haystack start end) m → at ≤ m.end → base ≤ m.start
+    pub waits : Waits lens last at next
+
+  pub record IsWalk (stride : ℕ) (table out lens after : List ℕ) (row at next : ℕ) (last : Option Match) : Type 0 where
+    pub words : List (List ℕ)
+    pub depth : List ℕ
+    pub ready : IsReady Standard (fold ignores_case) patterns classes stride table out depth lens words
+    pub follow : AreAfter (as_symbols classes patterns) after
+    pub inside : end ≤ length haystack
+    -- If the start is past the end, then there is nothing to find.
+    pub place : ((suc end ≤ start) × (next ≡ 0) × (end ≤ at)) ⊎ IsAt stride words lens row at next last

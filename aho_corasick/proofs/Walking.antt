@@ -1,0 +1,615 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the search for all matches knows after each byte, and after each match.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Best use starts, step, whole
+from Rattle.aho_corasick.crate.proofs.Classes use or_at
+from Rattle.aho_corasick.crate.proofs.Order use same_match, same_some
+from Rattle.aho_corasick.crate.proofs.Overlapping use Longest, cut_at, longest, never_won
+from Rattle.aho_corasick.crate.proofs.Scanning use high_bit, is_start, one_cut, only_state, read_long, read_more,
+    read_next, read_none, state_of
+from Rattle.aho_corasick.crate.proofs.Symbols use AreSmall, mapped_at, text_of, to_hit, to_match
+from Rattle.aho_corasick.specs use FindsAfter, Input, IsLater, IsMatch, Match, Precedes, Searcher, fold, part
+from Rattle.aho_corasick.specs.Automaton use
+    AreAfter, ComesLater, IsAfter, IsReady, IsStart, LeadsTo, Packs, as_symbols, class, symbols
+from Rattle.aho_corasick.specs.Walking use IsAt, IsWalk, Waits, of_kind
+from Rattle.aho_corasick.types use Standard
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from native.List use drop, drop-append_of_le, drop-drop, get_elem?, length, length-append, length-drop, length-map, take
+from native.Nat use le_refl, mul-div_left
+from std.Bool use Bool, false, false≢true
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (ignores_case : Bool) (patterns : List (List ℕ)) (classes : List ℕ) (haystack : List ℕ) (start end : ℕ) where
+  abbrev P : List (List ℕ)
+  P = as_symbols classes patterns
+
+  abbrev S : Searcher
+  S = of_kind ignores_case patterns classes haystack start end
+
+  abbrev I : Input
+  I = part haystack start end
+
+  -- What the search has read since it last skipped some text.
+  abbrev read : (base at : ℕ) → List ℕ
+  read base at = text_of classes (part haystack base at)
+
+  mod _ {table out depth lens : List ℕ} {stride : ℕ} {words : List (List ℕ)}
+      (ready : IsReady Standard (fold ignores_case) patterns classes stride table out depth lens words)
+          (wide : 0 < stride)
+      (small : AreSmall haystack) (inside : end ≤ length haystack) where
+    mod _ (base : ℕ) (from_start : start ≤ base) where
+      long_at : (at : ℕ) → base ≤ at → at ≤ end → length (read base at) ≡ at - base
+      long_at at after before =
+          read_long Standard ignores_case patterns classes haystack start end base at after
+              (omega only (before, inside))
+
+      -- ---- The matches that end at `at` are the patterns that are the end of what has been read
+
+      match_here : (at q j : ℕ) → base ≤ at → at ≤ end → j ≤ length (read base at)
+          → get_elem? P q ≡ some (drop j (read base at))
+              → IsMatch S I (record { pattern = q; start = base + j; end = at })
+      match_here at q j after before short is =
+          let x = read base at in
+          let long = long_at at after before in
+          let (w, is_w, ends, starts_after, fits, same, _) =
+              to_match Standard ignores_case classes patterns ready.sorts (part haystack base at) small after
+                (omega only (before, inside)) (record { pattern = q; start = j; end = length x })
+                (drop j x, tt, is, omega only (length-drop j x, short), short, [], sym (append-nil (drop j x)),
+                  λ no. absurd (false≢true no)) in
+          (w, is_w, omega only (ends, long, after), omega only (from_start), before, same, λ no. absurd (false≢true no))
+
+      here_match : (at : ℕ) (m : Match) → base ≤ at → at ≤ end → IsMatch S I m → base ≤ m.start → m.end ≡ at
+          → (m.start - base ≤ length (read base at))
+            × (get_elem? P m.pattern ≡ some (drop (m.start - base) (read base at)))
+      here_match at m after before (w, is_w, ends, _, _, same, _) starts_after at_end =
+          let x = read base at in
+          let long = long_at at after before in
+          let (h, hit, rank, h_start) =
+              to_hit Standard ignores_case classes patterns ready.sorts (part haystack base at) small after
+                (omega only (before, inside)) m
+                (w, is_w, ends, starts_after, omega only (at_end), same, λ no. absurd (false≢true no)) in
+          elim rank [
+            | inl is ↦
+                let h_end : h.end ≡ length x =
+                    let moved : m.end ≡ base + h.end = ap (λ it. it.end) is in
+                        omega only (moved, at_end, long, after) in
+                (omega only (hit.4, h_start),
+                  ap (λ it. get_elem? P it.pattern) is ∙ hit.2
+                    ∙ ap some (sym (whole {kind = Standard} {patterns = P} {is_anchored = false} x h h_end hit)
+                        ∙ ap (λ it. drop it x) h_start))
+            | inr (never, _) ↦ absurd never
+          ]
+
+      len_of : (p : ℕ) (w : List ℕ) → get_elem? P p ≡ some w → get_elem? lens p ≡ some (length w)
+      len_of p w is =
+          let (pattern, is_pattern, all) = mapped_at (symbols classes) patterns p w is in
+          ready.lens_are p pattern is_pattern ∙ ap some (sym (ap length all ∙ length-map pattern (class classes)))
+
+      -- Two matches that end at one place, by how far from the start they begin.
+      same_end : (o : Match) (p begin at : ℕ) → o.end ≡ at → (i : ℕ) → begin ≡ base + i → base ≤ o.start
+          → (i < o.start - base) ⊎ ((i ≡ o.start - base) × (p ≤ o.pattern))
+          → (o ≡ record { pattern = p; start = begin; end = at })
+            ⊎ Precedes Standard (record { pattern = p; start = begin; end = at }) o
+      same_end o p begin at here i begins from (inl late) =
+          inr (inr (sym here, inl (omega only (late, begins, from))))
+      same_end o p begin at here i begins from (inr (same, order)) =
+          let starts : o.start ≡ begin = omega only (same, begins, from) in
+          let cases : (p ≡ o.pattern) ⊎ (p < o.pattern) = omega only (order) in
+          elim cases [
+            | inl is ↦ inl (same_match (sym is) starts here)
+            | inr less ↦ inr (inr (sym here, inr (sym starts, less)))
+          ]
+
+      -- ---- When the search comes to a place
+
+      -- The first match there is the longest one.
+      pub arrives : (at t n : ℕ) (last : Option Match) → base ≤ at → at ≤ end
+          → LeadsTo Standard P words 0 (read base at) t
+          → get_elem? out t ≡ some n
+          → ((m : Match) → IsMatch S I m → m.end < at → IsLater last m → ⊥)
+          → ((m : Match) → IsMatch S I m → at ≤ m.end → IsLater last m)
+          → ((m : Match) → IsMatch S I m → at ≤ m.end → base ≤ m.start)
+          → Waits ignores_case patterns classes haystack start end lens last at n
+      arrives at t n last after before leads named none_before all_later none_started =
+          go n (longest P words (read base at) 0 t n omega leads (λ w alive word. ready.ends t n named w alive word))
+        where
+          go : (n : ℕ) → Longest P (read base at) 0 n
+              → Waits ignores_case patterns classes haystack start end lens last at n
+          go zero none_there =
+              (λ m is_match early later.
+                  let cases : (m.end < at) ⊎ (m.end ≡ at) = omega only (early) in
+                  elim cases [
+                    | inl sooner ↦ none_before m is_match sooner later
+                    | inr here ↦
+                        let (short, is) =
+                            here_match at m after before is_match (none_started m is_match (omega only (here))) here in
+                        none_there m.pattern (m.start - base) omega short is
+                  ],
+                λ m is_match late. all_later m is_match (omega only (late)))
+          go (suc p) (i, _, short, is_p, first) =
+              let len = length (drop i (read base at)) in
+              let long : len ≡ at - base - i =
+                  length-drop i (read base at) ∙ ap (λ it. it - i) (long_at at after before) in
+              let place : base + i ≡ at - len = omega only (long, short, long_at at after before, after) in
+              let is_match : IsMatch S I (record { pattern = p; start = at - len; end = at }) =
+                  subst (λ it. IsMatch S I (record { pattern = p; start = it; end = at })) place
+                    (match_here at p i after before short is_p) in
+              (len, len_of p (drop i (read base at)) is_p, omega only (long),
+                (is_match, all_later (record { pattern = p; start = at - len; end = at }) is_match (le_refl _),
+                  λ o is_other later.
+                    let cases : (o.end < at) ⊎ (o.end ≡ at) ⊎ (at < o.end) = omega in
+                    elim cases [
+                      | inl sooner ↦ absurd (none_before o is_other sooner later)
+                      | inr (inr later_end) ↦ inr (inl later_end)
+                      | inr (inl here) ↦
+                          let from = none_started o is_other (omega only (here)) in
+                          let (inner, is) = here_match at o after before is_other from here in
+                          same_end o p (at - len) at here i (sym place) from
+                              (first o.pattern (o.start - base) omega inner is)
+                    ]))
+
+      -- ---- After a match
+
+      pub goes_after : (after : List ℕ) → AreAfter P after → (at p len n : ℕ) → base ≤ at → at ≤ end
+          → IsMatch S I (record { pattern = p; start = at - len; end = at }) → len ≤ at → get_elem? after p ≡ some n
+          → ((m : Match) → IsMatch S I m → at ≤ m.end → base ≤ m.start)
+          → Waits ignores_case patterns classes haystack start end lens
+              (some (record { pattern = p; start = at - len; end = at }))
+            at n
+      goes_after after follow at p len n from before is_match fits next none_started =
+          let m : Match = record { pattern = p; start = at - len; end = at } in
+          let starts_after = none_started m is_match (le_refl _) in
+          let (short, is_p) = here_match at m from before is_match starts_after refl in
+          go n (at - len - base) short (omega only (starts_after)) is_p
+            (follow.1 p n (drop (at - len - base) (read base at)) is_p next)
+        where
+          -- A later match at the same end is a part of this one.
+          part_of : (j : ℕ) → base + j ≡ at - len → j ≤ length (read base at) → (o : Match) → IsMatch S I o → o.end ≡ at
+              → Precedes Standard (record { pattern = p; start = at - len; end = at }) o
+              → (j ≤ o.start - base) × (base ≤ o.start) × ComesLater p (o.start - base - j) o.pattern
+                × (o.start - base - j ≤ length (drop j (read base at)))
+                × (get_elem? P o.pattern ≡ some (drop (o.start - base - j) (drop j (read base at))))
+          part_of j place short o is_other here (inl late) = absurd (omega only (late, here))
+          part_of j place short o is_other here (inr (_, later)) =
+              let starts_after = none_started o is_other (omega only (here)) in
+              let (inner, is) = here_match at o from before is_other starts_after here in
+              let after : j ≤ o.start - base =
+                  elim later [
+                    | inl late ↦ omega only (late, place, starts_after)
+                    | inr (same, _) ↦ omega only (same, place, starts_after)
+                  ] in
+              (after, starts_after,
+                elim later [
+                  | inl late ↦ inl (omega only (late, place, starts_after))
+                  | inr (same, less) ↦ inr (omega only (same, place, starts_after), less)
+                ],
+                omega only (length-drop j (read base at), inner, after),
+                is ∙ ap some (cut_at j (o.start - base) (read base at) after))
+
+          go : (n j : ℕ) → j ≤ length (read base at) → base + j ≡ at - len
+              → get_elem? P p ≡ some (drop j (read base at))
+              → IsAfter P p (drop j (read base at)) n
+              → Waits ignores_case patterns classes haystack start end lens
+                (some (record { pattern = p; start = at - len; end = at })) at n
+          go zero j short place is_p none_there =
+              (λ o is_other early later.
+                  let order : at ≤ o.end =
+                      elim later [ inl late ↦ omega only (late) | inr (same, _) ↦ omega only (same) ] in
+                  let (_, _, comes, inner, is) = part_of j place short o is_other (omega only (early, order)) later in
+                  none_there o.pattern (o.start - base - j) inner is comes,
+                λ o _ late. inl (omega only (late)))
+          go (suc r) j short place is_p (i, inner, is_r, comes, first) =
+              let x = read base at in
+              let is : get_elem? P r ≡ some (drop (j + i) x) = is_r ∙ ap some (drop-drop i j x) in
+              let more : j + i ≤ length x = omega only (inner, length-drop j x, short) in
+              let long : length (drop (j + i) x) ≡ at - base - (j + i) =
+                  length-drop (j + i) x ∙ ap (λ it. it - (j + i)) (long_at at from before) in
+              let size = length (drop (j + i) x) in
+              let start_is : base + (j + i) ≡ at - size = omega only (long, more, long_at at from before, from) in
+              (size, len_of r (drop (j + i) x) is, omega only (long),
+                (subst (λ it. IsMatch S I (record { pattern = r; start = it; end = at })) start_is
+                    (match_here at r (j + i) from before more is),
+                  inr
+                    (refl,
+                      elim comes [
+                        | inl late ↦ inl (omega only (late, start_is, place))
+                        | inr (none_more, less) ↦ inr (omega only (none_more, start_is, place), less)
+                      ]),
+                  λ o is_other later.
+                    let cases : (at < o.end) ⊎ (o.end ≤ at) = omega in
+                    elim cases [
+                      | inl late ↦ inr (inl late)
+                      | inr early ↦
+                          let order : at ≤ o.end =
+                              elim later [ inl late ↦ omega only (late) | inr (same, _) ↦ omega only (same) ] in
+                          let (after_j, after_start, comes_o, inner_o, is_o) =
+                              part_of j place short o is_other (omega only (early, order)) later in
+                          same_end o r (at - size) at (omega only (early, order)) (j + i) (sym start_is) after_start
+                            (elim (first o.pattern (o.start - base - j) inner_o is_o comes_o) [
+                              | inl less ↦ inl (omega only (less, after_j))
+                              | inr (same, order_o) ↦ inr (omega only (same, after_j), order_o)
+                            ])
+                    ]))
+
+    -- ---- One byte
+
+    byte_step : (last : Option Match) (row at byte c e : ℕ)
+        → (it : IsAt ignores_case patterns classes haystack start end stride words lens row at 0 last)
+        → at < end → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c
+        → (t f : ℕ) × (get_elem? table (row + c) ≡ some f) × (t < length words) × Packs out stride t f
+          × LeadsTo Standard P words 0 (read it.base (at + 1)) t
+    byte_step last row at byte c e it less here is_class =
+        let (t, f, entry, turns, is_state, packs) =
+            ready.row it.state c it.is_state
+              (subst (λ k. k < stride) (or_at classes byte is_class) (ready.small byte (small at byte here))) in
+        let more : read it.base (at + 1) ≡ read it.base at ++ [ c ] =
+            read_next Standard ignores_case patterns classes haystack start end it.base at byte it.order.1 here
+              ∙ ap (λ k. read it.base at ++ [ k ]) (or_at classes byte is_class) in
+        (t, f, ap (λ k. get_elem? table (k + c)) it.row_is ∙ entry, is_state, packs,
+          subst (λ k. LeadsTo Standard P words 0 k t) (sym more)
+            (step {kind = Standard} {patterns = P} words (read it.base at) it.state c t turns it.leads))
+
+    pub reads : (last : Option Match) (row at byte c e place n : ℕ)
+        → (it : IsAt ignores_case patterns classes haystack start end stride words lens row at 0 last)
+        → at < end → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c
+        → get_elem? table (row + c) ≡ some e
+        → ((2 ^ 31 ≤ e) × (place ≡ e - 2 ^ 31) × (get_elem? out (place / stride) ≡ some n))
+          ⊎ ((e < 2 ^ 31) × (place ≡ e) × (n ≡ 0))
+        → IsAt ignores_case patterns classes haystack start end stride words lens place (at + 1) n last
+    reads last row at byte c e place n it less here is_class entry way =
+        let (t, f, there, is_state, packs, leads) = byte_step last row at byte c e it less here is_class in
+        let bits =
+            high_bit Standard ignores_case patterns classes haystack start end ready wide small inside t e is_state
+              (subst (Packs out stride t) (same_some (sym there ∙ entry)) packs) in
+        let (place_is, named) : (place ≡ t * stride) × (get_elem? out t ≡ some n) =
+            elim bits [
+              | inl (low, e_is, _, quiet) ↦
+                  elim way [
+                    | inl (high, _, _) ↦ absurd (omega only (low, high))
+                    | inr (_, same, none_there) ↦ (same ∙ e_is, quiet ∙ ap some (sym none_there))
+                  ]
+              | inr (high, e_is) ↦
+                  elim way [
+                    | inl (_, same, is) ↦
+                        (same ∙ e_is,
+                          ap (get_elem? out)
+                            (sym
+                              (state_of Standard ignores_case patterns classes haystack start end ready wide small
+                                  inside t
+                                place (same ∙ e_is)))
+                            ∙ is)
+                    | inr (low, _, _) ↦ absurd (omega only (low, high))
+                  ]
+            ] in
+        record {
+          base = it.base;
+          state = t;
+          order = (it.order.0, omega only (it.order), omega only (less));
+          row_is = place_is;
+          is_state = is_state;
+          leads = leads;
+          none_started = λ m is_match late. it.none_started m is_match (omega only (late));
+          waits =
+            arrives it.base it.order.0 (at + 1) t n last (omega only (it.order)) (omega only (less)) leads named
+              (λ m is_match early. it.waits.0 m is_match (omega only (early)))
+              (λ m is_match late. it.waits.1 m is_match (omega only (late)))
+              (λ m is_match late. it.none_started m is_match (omega only (late)));
+        }
+
+    pub out_in : (last : Option Match) (row at byte c e place : ℕ)
+        → (it : IsAt ignores_case patterns classes haystack start end stride words lens row at 0 last)
+        → at < end → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c
+        → get_elem? table (row + c) ≡ some e → 2 ^ 31 ≤ e → place ≡ e - 2 ^ 31 → place / stride < length out
+    out_in last row at byte c e place it less here is_class entry high same =
+        let (t, f, there, is_state, packs, leads) = byte_step last row at byte c e it less here is_class in
+        elim
+          (high_bit Standard ignores_case patterns classes haystack start end ready wide small inside t e is_state
+            (subst (Packs out stride t) (same_some (sym there ∙ entry)) packs)) [
+          | inl (low, _, _, _) ↦ absurd (omega only (low, high))
+          | inr (_, e_is) ↦
+              omega only
+                (state_of Standard ignores_case patterns classes haystack start end ready wide small inside t place
+                    (same ∙ e_is),
+                  is_state, ready.out_long)
+        ]
+
+    pub row_in : (last : Option Match) (row at byte c : ℕ)
+        → (it : IsAt ignores_case patterns classes haystack start end stride words lens row at 0 last)
+        → at < end → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c → row + c < length table
+    row_in last row at byte c it less here is_class =
+        let (_, f, entry, _, _, _) = byte_step last row at byte c 0 it less here is_class in
+        at_bound table (row + c) entry
+
+    pub sets_out : start ≤ end → (n : ℕ) → get_elem? out 1 ≡ some n
+        → IsAt ignores_case patterns classes haystack start end stride words lens (1 * stride) start n none
+    sets_out order n named =
+        let leads : LeadsTo Standard P words 0 (read start start) 1 =
+            subst (λ k. LeadsTo Standard P words 0 k 1)
+              (sym (read_none Standard ignores_case patterns classes haystack start end start)) (starts {kind =
+                  Standard} {patterns = P} words ready.root) in
+        record {
+          base = start;
+          state = 1;
+          order = (omega, omega, order);
+          row_is = refl;
+          is_state = at_bound words 1 ready.root;
+          leads = leads;
+          waits =
+            arrives start omega start 1 n none omega order leads named
+              (λ m (_, _, ends, starts_after, _, _, _) early _. omega only (ends, starts_after, early)) (λ _ _ _. tt)
+              (λ m (_, _, _, starts_after, _, _, _) _. starts_after);
+          none_started = λ m (_, _, _, starts_after, _, _, _) _. starts_after;
+        }
+
+    -- ---- Skipping text
+
+    nothing : (list : List ℕ) → length list ≡ 0 → list ≡ []
+    nothing [] _ = refl
+    nothing (_ ∷ _) long = absurd (omega only (long))
+
+    -- At state 1 no pattern has begun.
+    none_begun : (base at : ℕ) → start ≤ base → base ≤ at → at ≤ end → LeadsTo Standard P words 0 (read base at) 1
+        → (m : Match) → IsMatch S I m → base ≤ m.start → m.start < at → at ≤ m.end → ⊥
+    none_begun base at from_start after before (inl (is, _)) m _ _ _ _ = omega only (is)
+    none_begun base at from_start after before (inr (k, _, live, first, _, word)) m
+        (w, is_w, ends, _, m_before, same, _) starts_after early late =
+        let x = read base at in
+        let long : length x ≡ at - base = long_at base from_start at after before in
+        let (h, (v, kept, is_v, v_ends, _, rest, is, _), rank, h_start) =
+            to_hit Standard ignores_case classes patterns ready.sorts (part haystack base end) small
+              (omega only (after, before)) inside m
+              (w, is_w, ends, starts_after, m_before, same, λ no. absurd (false≢true no)) in
+        let less : h.start < length x = omega only (h_start, long, early, starts_after) in
+        let h_end : m.end ≡ base + h.end =
+            elim rank [ inl shift_is ↦ ap (λ it. it.end) shift_is | inr (never, _) ↦ absurd never ] in
+        let at_k : length x ≤ k =
+            let empty : [] ≡ drop k x = same_some (sym ready.root ∙ word) in
+            omega only (ap length empty, length-drop k x) in
+        let more = symbols classes (take (end - at) (drop (at - base) (drop base haystack))) in
+        let cut : drop h.start x ++ more ≡ v ++ rest =
+            sym (drop-append_of_le h.start x more (omega only (less)))
+            ∙ ap (drop h.start)
+              (sym (read_more Standard ignores_case patterns classes haystack start end base at end after before))
+                  ∙ is in
+        let (left, here) : (left : List ℕ) × (v ≡ drop h.start x ++ left) =
+            elim (one_cut (drop h.start x) more v rest cut) [
+              | inr it ↦ it
+              | inl (left, here) ↦
+                  let none_left : left ≡ [] =
+                      nothing left
+                        (omega only
+                          (ap length here, length-append v left, length-drop h.start x, v_ends, h_end, long, late)) in
+                  ([], sym (append-nil v) ∙ ap (λ it. v ++ it) (sym none_left) ∙ sym here
+                      ∙ sym (append-nil (drop h.start x)))
+            ] in
+        first h.start omega (omega only (less, at_k))
+          (omega only (less), inr (v, (h.pattern, kept, is_v), left, here), never_won P words x h.start)
+
+    pub skips : (last : Option Match) (row at to : ℕ)
+        → (it : IsAt ignores_case patterns classes haystack start end stride words lens row at 0 last)
+        → row ≡ 1 * stride → get_elem? out 1 ≡ some 0 → at ≤ to → to ≤ end
+        → ((place : ℕ) → at ≤ place → place < to → IsStart (fold ignores_case) patterns haystack end place → ⊥)
+        → IsAt ignores_case patterns classes haystack start end stride words lens row to 0 last
+    skips last row at to it root quiet after fits none_starts =
+        let state_is : it.state ≡ 1 =
+            only_state Standard ignores_case patterns classes haystack start end ready wide small inside it.state 1
+              (sym it.row_is ∙ root) in
+        let later : (m : Match) → IsMatch S I m → to ≤ m.end → to ≤ m.start =
+            λ m is_match late.
+              let cases : (to ≤ m.start) ⊎ ((at ≤ m.start) × (m.start < to)) ⊎ (m.start < at) = omega in
+              elim cases [
+                | inl fine ↦ fine
+                | inr (inl (from, early)) ↦
+                    absurd (none_starts m.start from early
+                        (is_start Standard ignores_case patterns classes haystack start end ready wide small inside m
+                            is_match))
+                | inr (inr early) ↦
+                    absurd
+                      (none_begun it.base at it.order.0 it.order.1 it.order.2
+                        (subst (LeadsTo Standard P words 0 (read it.base at)) state_is it.leads) m is_match
+                        (it.none_started m is_match (omega only (late, after))) early (omega only (late, after)))
+              ] in
+        let leads : LeadsTo Standard P words 0 (read to to) 1 =
+            subst (λ k. LeadsTo Standard P words 0 k 1)
+              (sym (read_none Standard ignores_case patterns classes haystack start end to))
+              (starts {kind = Standard} {patterns = P} words ready.root) in
+        record {
+          base = to;
+          state = 1;
+          order = (omega only (it.order, after), omega, fits);
+          row_is = root;
+          is_state = at_bound words 1 ready.root;
+          leads = leads;
+          none_started = later;
+          waits =
+            (λ m is_match early.
+                let cases : (m.end ≤ at) ⊎ (at < m.end) = omega in
+                elim cases [
+                  | inl sooner ↦ it.waits.0 m is_match sooner
+                  | inr between ↦ λ _. ended m is_match between early
+                ],
+              λ m is_match late. it.waits.1 m is_match (omega only (late, after)));
+        }
+      where
+        ended : (m : Match) → IsMatch S I m → at < m.end → m.end ≤ to → ⊥
+        ended m (w, is_w, ends, starts_after, before, same, front) between early =
+            let is_match : IsMatch S I m = (w, is_w, ends, starts_after, before, same, front) in
+            let cases : ((at ≤ m.start) × (m.start < to)) ⊎ (m.start < at) ⊎ (to ≤ m.start) = omega in
+            elim cases [
+              | inl (from, sooner) ↦
+                  none_starts m.start from sooner
+                    (is_start Standard ignores_case patterns classes haystack start end ready wide small inside m
+                        is_match)
+              | inr (inl started) ↦
+                  none_begun it.base at it.order.0 it.order.1 it.order.2
+                    (subst (LeadsTo Standard P words 0 (read it.base at))
+                      (only_state Standard ignores_case patterns classes haystack start end ready wide small inside
+                          it.state
+                        1 (sym it.row_is ∙ root))
+                      it.leads)
+                    m is_match (it.none_started m is_match (omega only (between))) started (omega only (between))
+              | inr (inr late) ↦
+                  let empty : w ≡ [] = nothing w (omega only (late, early, ends)) in
+                  none_starts at (le_refl at) (omega only (between, early))
+                    (m.pattern, w, is_w, omega only (ap length empty, between, early, fits),
+                      ap (λ it. map (fold ignores_case) (take (length it) (drop at haystack))) empty
+                        ∙ ap (map (fold ignores_case)) (sym empty))
+            ]
+
+-- ---- As the program meets them
+
+mod _ (ignores_case : Bool) (patterns : List (List ℕ)) (classes : List ℕ) (haystack : List ℕ) (start end : ℕ)
+    (stride : ℕ) (table out lens after : List ℕ) (wide : 0 < stride) (small : AreSmall haystack) where
+  abbrev Walk : (row at next : ℕ) (last : Option Match) → Type 0
+  Walk = IsWalk ignores_case patterns classes haystack start end stride table out lens after
+
+  -- It is still inside the text.
+  within : {row at next : ℕ} {last : Option Match} (it : Walk row at next last) → (at < end) ⊎ (next ≢ 0)
+      → IsAt ignores_case patterns classes haystack start end stride it.words lens row at next last
+  within {row} {at} {next} {last} it more = go it.place
+    where
+      go : ((end < start) × (next ≡ 0) × (end ≤ at))
+            ⊎ IsAt ignores_case patterns classes haystack start end stride it.words lens row at next last
+          → IsAt ignores_case patterns classes haystack start end stride it.words lens row at next last
+      go (inl (_, none_there, past)) =
+          elim more [ inl less ↦ absurd (omega only (less, past)) | inr other ↦ absurd (other none_there) ]
+      go (inr here) = here
+
+  pub walk_row : (row at byte c : ℕ) (last : Option Match) → Walk row at 0 last → at < end
+      → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c
+      → (row + c < length table) × (length table ≤ 2 ^ 31)
+  walk_row row at byte c last it less here is_class =
+      (row_in ignores_case patterns classes haystack start end it.ready wide small it.inside last row at byte c
+          (within it (inl less)) less here is_class,
+        omega only (it.ready.table_long, it.ready.room))
+
+  pub walk_out : (row at byte c e place : ℕ) (last : Option Match) → Walk row at 0 last → at < end
+      → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c → get_elem? table (row + c) ≡ some e
+      → 2 ^ 31 ≤ e → place ≡ e - 2 ^ 31 → place / stride < length out
+  walk_out row at byte c e place last it less here is_class entry =
+      out_in ignores_case patterns classes haystack start end it.ready wide small it.inside last row at byte c e place
+        (within it (inl less)) less here is_class entry
+
+  pub walk_byte : (row at byte c e place n : ℕ) (last : Option Match) → Walk row at 0 last → at < end
+      → get_elem? haystack at ≡ some byte → get_elem? classes byte ≡ some c → get_elem? table (row + c) ≡ some e
+      → ((2 ^ 31 ≤ e) × (place ≡ e - 2 ^ 31) × (get_elem? out (place / stride) ≡ some n))
+        ⊎ ((e < 2 ^ 31) × (place ≡ e) × (n ≡ 0))
+      → Walk place (at + 1) n last
+  walk_byte row at byte c e place n last it less here is_class entry way =
+      record {
+        words = it.words;
+        depth = it.depth;
+        ready = it.ready;
+        follow = it.follow;
+        inside = it.inside;
+        place =
+          inr
+            (reads ignores_case patterns classes haystack start end it.ready wide small it.inside last row at byte c e
+                place n
+              (within it (inl less)) less here is_class entry way);
+      }
+
+  -- At state 1, text where no pattern starts may be skipped.
+  pub walk_skips : (row at to : ℕ) (last : Option Match) → Walk row at 0 last → at ≤ end → row ≡ 1 * stride
+      → get_elem? out (row / stride) ≡ some 0 → at ≤ to → to ≤ end
+      → ((place : ℕ) → at ≤ place → place < to → IsStart (fold ignores_case) patterns haystack end place → ⊥)
+      → Walk row to 0 last
+  walk_skips row at to last it inside root quiet after fits none_starts =
+      let quiet_root : get_elem? out 1 ≡ some 0 =
+          ap (get_elem? out) (sym (ap (λ k. k / stride) root ∙ mul-div_left 1 wide)) ∙ quiet in
+      record {
+        words = it.words;
+        depth = it.depth;
+        ready = it.ready;
+        follow = it.follow;
+        inside = it.inside;
+        place =
+          elim it.place [
+            | inl (empty, quiet_there, past) ↦ inl (empty, refl, omega only (past, after))
+            | inr here ↦
+                inr
+                  (skips ignores_case patterns classes haystack start end it.ready wide small it.inside last row at to
+                      here
+                    root quiet_root after fits none_starts)
+          ];
+      }
+
+  mod _ (row at next : ℕ) (last : Option Match) (it : Walk row at next last) (some_next : next ≢ 0) where
+    next_waits : Waits ignores_case patterns classes haystack start end lens last at (suc (next - 1))
+    next_waits =
+        let is : next ≡ suc (next - 1) = omega only (some_next) in
+        subst (Waits ignores_case patterns classes haystack start end lens last at) is (within it (inr some_next)).waits
+
+    pub walk_places : (next - 1 < length lens) × (next - 1 < length after)
+    walk_places =
+        let (len, is, _, ((w, is_w, _, _, _, _, _), _, _)) = next_waits in
+        (at_bound lens (next - 1) is,
+          omega only (at_bound lens (next - 1) is, it.ready.lens_long, it.follow.0, length-map patterns
+              (symbols classes)))
+
+    mod _ (len : ℕ) (len_is : get_elem? lens (next - 1) ≡ some len) where
+      pub walk_fits : len ≤ at
+      walk_fits = let (other, is, fits, _) = next_waits in omega only (same_some (sym is ∙ len_is), fits)
+
+      pub walk_finds : FindsAfter (of_kind ignores_case patterns classes haystack start end) (part haystack start end)
+          last
+          (some (record { pattern = next - 1; start = at - len; end = at }))
+      walk_finds =
+          let (other, is, _, finds) = next_waits in
+          subst
+            (λ k. FindsAfter (of_kind ignores_case patterns classes haystack start end) (part haystack start end) last
+              (some (record { pattern = next - 1; start = at - k; end = at })))
+            (same_some (sym is ∙ len_is)) finds
+
+      pub walk_after : (n : ℕ) → get_elem? after (next - 1) ≡ some n
+          → Walk row at n (some (record { pattern = next - 1; start = at - len; end = at }))
+      walk_after n is =
+          let here = within it (inr some_next) in
+          record {
+            words = it.words;
+            depth = it.depth;
+            ready = it.ready;
+            follow = it.follow;
+            inside = it.inside;
+            place =
+              inr
+                (record {
+                  base = here.base;
+                  none_started = here.none_started;
+                  state = here.state;
+                  order = here.order;
+                  row_is = here.row_is;
+                  is_state = here.is_state;
+                  leads = here.leads;
+                  waits =
+                    goes_after ignores_case patterns classes haystack start end it.ready wide small it.inside here.base
+                      here.order.0 after it.follow at (next - 1) len n here.order.1 here.order.2 walk_finds.0 walk_fits
+                          is
+                      here.none_started;
+                });
+          }
+
+  pub walk_begins : (words : List (List ℕ)) (depth : List ℕ)
+      → IsReady Standard (fold ignores_case) patterns classes stride table out depth lens words
+      → AreAfter (as_symbols classes patterns) after → end ≤ length haystack → (n : ℕ)
+      → ((start ≤ end) × (get_elem? out 1 ≡ some n)) ⊎ ((end < start) × (n ≡ 0)) → Walk (1 * stride) start n none
+  walk_begins words depth ready follow inside n way =
+      record {
+        words = words;
+        depth = depth;
+        ready = ready;
+        follow = follow;
+        inside = inside;
+        place =
+          elim way [
+            | inl (order, named) ↦
+                inr (sets_out ignores_case patterns classes haystack start end ready wide small inside order n named)
+            | inr (empty, none_there) ↦ inl (empty, none_there, omega only (empty))
+          ];
+      }

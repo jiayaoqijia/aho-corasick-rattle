@@ -1,0 +1,323 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From the trie to the automaton: the rows, the matches and the states to go on from.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.aho_corasick.crate.proofs.Machine use out_fail, out_own, trie_front, word_in
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.crate.proofs.Rows use below_row, in_row
+from Rattle.aho_corasick.crate.proofs.Suffixes use carry, snoc_split
+from Rattle.aho_corasick.crate.proofs.Tries use front_is
+from Rattle.aho_corasick.specs.Automaton use
+    Ends, Files, Finished, InTrie, IsWord, IsWordBelow, LeadsTo, Out, Own, Passes, RowUpTo, Stops, Turns
+from Rattle.aho_corasick.types use MatchKind, machine-Machine
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, has_some
+from native.List use drop, get_elem?, length, length-drop, set
+from std.Bool use Bool, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {kind : MatchKind} {patterns : List (List ℕ)} {stride : ℕ} {words : List (List ℕ)} {table own homes : List ℕ}
+    (files : Files kind patterns stride (length patterns) [] words table own homes) where
+  any_word : (w : List ℕ) → IsWordBelow kind patterns (length patterns) w → IsWord kind patterns w
+  any_word w (p, _, kept, is) = (p, kept, is)
+
+  below_all : (w : List ℕ) → IsWord kind patterns w → IsWordBelow kind patterns (length patterns) w
+  below_all w (p, kept, is) = (p, at_bound patterns p is, kept, is)
+
+  pub state_in : (s : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → InTrie kind patterns w
+  state_in s w is_state word =
+      elim (files.known s w is_state word) [
+        | inl (v, is_word, rest, is) ↦ inr (v, any_word v is_word, rest, is)
+        | inr (rest, is) ↦ inl (nothing w rest is)
+      ]
+    where
+      nothing : (w rest : List ℕ) → [] ≡ w ++ rest → w ≡ []
+      nothing [] _ _ = refl
+      nothing (_ ∷ _) _ is = absurd (omega only (ap length is))
+
+  -- If a word has a state, then so does all that it begins with.
+  back_to : (rest w : List ℕ) (s : ℕ) → s ≢ 0 → get_elem? words s ≡ some (w ++ rest)
+      → (t : ℕ) × (t ≢ 0) × (get_elem? words t ≡ some w)
+  back_to [] w s is_state word = (s, is_state, word ∙ ap some (append-nil w))
+  back_to (c ∷ rest) w s is_state word =
+      let (u, alive, above) = back_to rest (w ++ [ c ]) s is_state (word ∙ ap some (sym (append_assoc w [ c ] rest))) in
+      let (t, also, _, found, _) = files.parent u c w alive above in
+      (t, also, found)
+
+  pub state_for : (w : List ℕ) → InTrie kind patterns w → (s : ℕ) × (s ≢ 0) × (get_elem? words s ≡ some w)
+  state_for w (inl empty) = (1, (λ is. absurd (omega only (is))), files.root ∙ ap some (sym empty))
+  state_for w (inr (v, is_word, rest, is)) =
+      let (p, below, kept, found) = below_all v is_word in
+      let (s, _, is_state, word) = files.every p v below kept found in
+      back_to rest w s is_state (word ∙ ap some is)
+
+  pub no_child : (s c : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w
+      → get_elem? table (s * stride + c) ≡ some 0 → InTrie kind patterns (w ++ [ c ]) → ⊥
+  no_child s c w is_state word missing in_trie =
+      let (t, alive, found) = state_for (w ++ [ c ]) in_trie in
+      let (u, also, _, above, entry) = files.parent t c w alive found in
+      let same : u ≡ s = files.apart u s w also is_state above word in
+      alive (same_some (sym entry ∙ ap (λ it. get_elem? table (it * stride + c)) same ∙ missing))
+
+  pub own_is : (s o : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → get_elem? own s ≡ some o
+      → Own kind patterns w o
+  own_is s zero w is_state word entry = λ is_word. files.owns s 0 w is_state word entry (below_all w is_word)
+  own_is s (suc p) w is_state word entry = (files.owns s (suc p) w is_state word entry).1
+
+  -- ---- One state
+
+  mod _ (s f : ℕ) (w : List ℕ) (is_state : s ≢ 0) (word : get_elem? words s ≡ some w)
+      (goes_on : LeadsTo kind patterns words 1 w f) where
+    pub ends_at : (own_s out_f o : ℕ) → get_elem? own s ≡ some own_s
+        → (f ≡ 0 → out_f ≡ 0)
+        → Ends kind patterns words f out_f
+        → ((own_s ≢ 0) × (o ≡ own_s)) ⊎ ((own_s ≡ 0) × (o ≡ out_f))
+        → Ends kind patterns words s o
+    ends_at zero out_f o entry none_there there way v _ word_v =
+        elim way [
+          | inl (other, _) ↦ absurd (other refl)
+          | inr (_, is) ↦
+              subst (λ it. Out kind patterns it o) (same_some (sym word ∙ word_v))
+                (subst (Out kind patterns w) (sym is)
+                  (out_fail words w f out_f (own_is s 0 w is_state word entry) goes_on none_there there))
+        ]
+    ends_at (suc p) out_f o entry none_there there way v _ word_v =
+        elim way [
+          | inl (_, is) ↦
+              subst (λ it. Out kind patterns it o) (same_some (sym word ∙ word_v))
+                (subst (Out kind patterns w) (sym is) (out_own w p (own_is s (suc p) w is_state word entry)))
+          | inr (empty, _) ↦ absurd (omega only (empty))
+        ]
+
+  -- ---- One symbol more
+
+  -- The state that the next longest end of `w ++ [ c ]` leads to.
+  abbrev pub GoesOn : (w : List ℕ) (c g : ℕ) → Type 0
+  GoesOn w c g =
+      (Stops kind → IsWord kind patterns (w ++ [ c ]) → ⊥) → LeadsTo kind patterns words 1 (w ++ [ c ]) g
+
+  pub goes_on_row : (w : List ℕ) (f c g : ℕ) → 1 ≤ length w → LeadsTo kind patterns words 1 w f
+      → Turns kind patterns words f c g
+      → GoesOn w c g
+  goes_on_row w f c g long leads (dead, row) quiet =
+      carry (Stops kind) (InTrie kind patterns) (IsWord kind patterns) (inl refl) trie_front word_in words 1 w f c g
+        long
+        (λ j less does is_word.
+          let front : j ≡ 0 = omega only (less) in
+          quiet does (subst (λ it. IsWord kind patterns (drop it w ++ [ c ])) front is_word))
+        dead row leads
+
+  pub goes_on_first : (c : ℕ) → (Stops kind → IsWord kind patterns [] → ⊥) → GoesOn [] c 1
+  goes_on_first c unnamed quiet =
+      inr
+        (1, omega,
+          (omega, inl refl, λ (does, j, less, v, is_word, rest, is).
+            let front : 0 ≡ j = omega only (less) in
+            let at_start : [ c ] ≡ v ++ rest = ap (λ it. drop it [ c ]) front ∙ is in
+            elim (snoc_split [] v rest c at_start) [
+              | inl all ↦ quiet does (subst (IsWord kind patterns) all is_word)
+              | inr (more, nothing) ↦
+                  unnamed does (subst (IsWord kind patterns) (nil v more nothing) is_word)
+            ]),
+          (λ j from less _. absurd (omega only (from, less))), (λ is. absurd (omega only (is))), files.root)
+    where
+      nil : (v more : List ℕ) → [] ≡ v ++ more → v ≡ []
+      nil [] _ _ = refl
+      nil (_ ∷ _) _ is = absurd (omega only (ap length is))
+
+  -- A word that begins the text has won over all later starts.
+  pub stops_there : (v rest : List ℕ) (a : ℕ) → 1 ≤ a → Stops kind → IsWord kind patterns v
+      → LeadsTo kind patterns words a (v ++ rest) 0
+  stops_there v rest a from does is_word =
+      inl (refl, λ j late live. live.2 (does, 0, omega only (from, late), v, is_word, rest, refl))
+
+  pub goes_on_stopped : (c : ℕ) → Stops kind → IsWord kind patterns [] → GoesOn [] c 0
+  goes_on_stopped c does is_word _ = stops_there [] [ c ] 1 omega does is_word
+
+  pub to_child : (w : List ℕ) (c t : ℕ) → t ≢ 0 → get_elem? words t ≡ some (w ++ [ c ])
+      → LeadsTo kind patterns words 0 (w ++ [ c ]) t
+  to_child w c t alive there =
+      inr
+        (0, omega, (omega, state_in t (w ++ [ c ]) alive there, λ won. absurd (omega only (won.2))),
+          (λ j _ less _. absurd (omega only (less))), alive, there)
+
+  pub to_other : (s : ℕ) (w : List ℕ) (c g : ℕ) → s ≢ 0 → get_elem? words s ≡ some w
+      → get_elem? table (s * stride + c) ≡ some 0 → GoesOn w c g
+      → LeadsTo kind patterns words 0 (w ++ [ c ]) g
+  to_other s w c g is_state word missing goes_on =
+      let out : InTrie kind patterns (w ++ [ c ]) → ⊥ = no_child s c w is_state word missing in
+      elim (goes_on (λ _ is_word. out (word_in (w ++ [ c ]) is_word))) [
+        | inl (dead, none_live) ↦
+            inl
+              (dead, λ j _ live.
+                let cases : (j ≡ 0) ⊎ (1 ≤ j) = omega in
+                elim cases [
+                  | inl front ↦ out (subst (λ it. InTrie kind patterns (drop it (w ++ [ c ]))) front live.1)
+                  | inr late ↦ none_live j late live
+                ])
+        | inr (k, _, live, first, alive, there) ↦
+            inr
+              (k, omega, live,
+                (λ j _ less other.
+                  let cases : (j ≡ 0) ⊎ (1 ≤ j) = omega in
+                  elim cases [
+                    | inl front ↦ out (subst (λ it. InTrie kind patterns (drop it (w ++ [ c ]))) front other.1)
+                    | inr late ↦ first j late less other
+                  ]),
+                alive, there)
+      ]
+
+  -- Where a child goes on: nowhere if it is a pattern that stops the search.
+  pub child_goes_on : (w : List ℕ) (c t g f own_t : ℕ) → t ≢ 0 → get_elem? words t ≡ some (w ++ [ c ])
+      → get_elem? own t ≡ some own_t → GoesOn w c g
+      → (Stops kind × (own_t ≢ 0) × (f ≡ 0)) ⊎ ((Stops kind → own_t ≡ 0) × (f ≡ g))
+      → LeadsTo kind patterns words 1 (w ++ [ c ]) f
+  child_goes_on w c t g f own_t alive there entry goes_on way =
+      elim way [
+        | inl (does, named, is) ↦
+            subst (LeadsTo kind patterns words 1 (w ++ [ c ])) (sym is)
+              (subst (λ it. LeadsTo kind patterns words 1 it 0) (append-nil (w ++ [ c ]))
+                (stops_there (w ++ [ c ]) [] 1 omega does
+                  (word_of own_t named (own_is t own_t (w ++ [ c ]) alive there entry))))
+        | inr (unnamed, is) ↦
+            subst (LeadsTo kind patterns words 1 (w ++ [ c ])) (sym is)
+              (goes_on λ does.
+                subst (Own kind patterns (w ++ [ c ])) (unnamed does) (own_is t own_t (w ++ [ c ]) alive there entry))
+      ]
+    where
+      word_of : (o : ℕ) → o ≢ 0 → Own kind patterns (w ++ [ c ]) o → IsWord kind patterns (w ++ [ c ])
+      word_of zero other _ = absurd (other refl)
+      word_of (suc p) _ (kept, is, _) = (p, kept, is)
+
+  pub leads_below : (a : ℕ) (x : List ℕ) (s : ℕ) → LeadsTo kind patterns words a x s → s < length words
+  leads_below a x s (inl (dead, _)) = omega only (dead, at_bound words 1 files.root)
+  leads_below a x s (inr (k, _, _, _, _, there)) = at_bound words s there
+
+  -- The word of the state to go on from is shorter.
+  pub shorter : (w : List ℕ) (f : ℕ) → LeadsTo kind patterns words 1 w f
+      → (f ≡ 0) ⊎ ((v : List ℕ) × (f ≢ 0) × (get_elem? words f ≡ some v) × (length v < length w))
+  shorter w f (inl (dead, _)) = inl dead
+  shorter w f (inr (k, from, live, _, alive, there)) =
+      inr (drop k w, alive, there, omega only (length-drop k w, from, live.0))
+
+  -- ---- A state is finished
+
+  mod _ (stops : Bool) (first : ℕ) (does_stop : (stops ≡ true → Stops kind) × (Stops kind → stops ≡ true))
+      (first_fits : (c : ℕ)
+          → GoesOn [] c first) (depth : List ℕ) (before after : machine-Machine) (s f : ℕ) (w : List ℕ)
+      (is_state : s ≢ 0) (word : get_elem? words s ≡ some w)
+      (filled : RowUpTo stops stride first s f stride (record { table = table; own = own; depth = depth; homes =
+          homes })
+        (record before { out = after.out }) after) where
+    inside_row : (c d t : ℕ) → c < stride → get_elem? table (s * stride + c) ≡ some t → t ≢ 0 → (v : List ℕ)
+        → get_elem? words t ≡ some (v ++ [ d ])
+        → (w ≡ v) × (c ≡ d)
+    inside_row c d t fits entry alive v there =
+        front_is w v c d (same_some (sym (files.child s c t w is_state word fits entry alive) ∙ there))
+
+    pub still_finished : (u : ℕ) → u ≢ s → (v : ℕ) → after.out ≡ set before.out s v
+        → Finished kind patterns words stride before u
+        → Finished kind patterns words stride after u
+    still_finished u other v out_is old =
+        record {
+          row = λ c t fits entry.
+            let away : (u * stride + c < s * stride) ⊎ (s * stride + stride ≤ u * stride + c) =
+                let cases : (u < s) ⊎ (s < u) = omega only (other) in
+                elim cases [
+                  | inl less ↦ inl (in_row u s stride c less fits)
+                  | inr more ↦ inr (omega only (below_row s u stride more))
+                ] in
+            old.row c t fits (sym (filled.others (u * stride + c) away) ∙ entry);
+          ends = λ o entry.
+            old.ends o (sym (at_set_other before.out s u v other) ∙ ap (λ it. get_elem? it u) (sym out_is) ∙ entry);
+          fails = λ c t g v alive is_one above there entry.
+            elim (filled.fails t g entry) [
+              | inl (same, _) ↦ old.fails c t g v alive is_one above there same
+              | inr (d, _, fits, child, _, _, _) ↦
+                  let (parts, _) = inside_row d c t fits child alive v there in
+                  absurd (other (files.apart u s v is_one is_state above (word ∙ ap some parts)))
+            ];
+        }
+
+    mod _ (goes_on : LeadsTo kind patterns words 1 w f) (row_f : Finished kind patterns words stride before f) where
+      is_first : s ≡ 1 → w ≡ []
+      is_first same = same_some (sym word ∙ ap (get_elem? words) same ∙ files.root)
+
+      goes : (c g : ℕ) → c < stride → Passes before.table stride first s f c g → GoesOn w c g
+      goes c g fits (inl (same, is)) =
+          subst (λ it. GoesOn it c g) (sym (is_first same)) (subst (GoesOn [] c) (sym is) (first_fits c))
+      goes c g fits (inr (other, entry)) =
+          goes_on_row w f c g (some_word w word) goes_on (row_f.row c g fits entry).0
+        where
+          some_word : (v : List ℕ) → get_elem? words s ≡ some v → 1 ≤ length v
+          some_word [] there = absurd
+              (other (files.apart s 1 [] is_state (λ is. absurd (omega only (is))) there files.root))
+          some_word (_ ∷ _) _ = omega
+
+      pub now_finished : (own_s out_f v : ℕ) → get_elem? own s ≡ some own_s → get_elem? before.out f ≡ some out_f
+          → (f ≡ 0 → out_f ≡ 0)
+          → after.out ≡ set before.out s v → s < length before.out
+          → ((own_s ≢ 0) × (v ≡ own_s)) ⊎ ((own_s ≡ 0) × (v ≡ out_f))
+          → length own ≡ length words
+          → Finished kind patterns words stride after s
+      now_finished own_s out_f v entry_s entry_f none_there out_is inside way long =
+          record {
+            row = λ c t fits entry.
+              let (u, g, x, child, passes, is, either) = filled.row c fits in
+              let same : x ≡ t = same_some (sym is ∙ entry) in
+              let leads : LeadsTo kind patterns words 0 (w ++ [ c ]) t =
+                  subst (LeadsTo kind patterns words 0 (w ++ [ c ])) same
+                    (elim either [
+                      | inl (missing, is_g) ↦
+                          subst (LeadsTo kind patterns words 0 (w ++ [ c ])) (sym is_g)
+                            (to_other s w c g is_state word (child ∙ ap some missing) (goes c g fits passes))
+                      | inr (alive, is_u) ↦
+                          subst (LeadsTo kind patterns words 0 (w ++ [ c ])) (sym is_u)
+                            (to_child w c u alive (files.child s c u w is_state word fits child alive))
+                    ]) in
+              (((λ none_here. absurd (is_state none_here)),
+                λ v _ there. subst (λ it. LeadsTo kind patterns words 0 (it ++ [ c ]) t) (same_some (sym word ∙ there))
+                    leads),
+                leads_below 0 (w ++ [ c ]) t leads);
+            ends = λ o entry.
+              let is : o ≡ v =
+                  same_some (sym entry ∙ ap (λ it. get_elem? it s) out_is ∙ at_set_same before.out s v inside) in
+              ends_at s f w is_state word goes_on own_s out_f o entry_s none_there (row_f.ends out_f entry_f)
+                (subst (λ it. ((own_s ≢ 0) × (it ≡ own_s)) ⊎ ((own_s ≡ 0) × (it ≡ out_f))) (sym is) way);
+            fails = λ c t g v alive is_one above there entry.
+              let same_v : w ≡ v = same_some (sym word ∙ above) in
+              elim (filled.fails t g entry) [
+                | inl (_, not_one) ↦
+                    let (u, also, fits, above_t, child) = files.parent t c v alive there in
+                    let same : u ≡ s = files.apart u s v also is_one above_t above in
+                    absurd (alive (not_one c fits (ap (λ it. get_elem? table (it * stride + c)) (sym same) ∙ child)))
+                | inr (d, h, fits, child, _, passes, either) ↦
+                    let (_, same_c) = inside_row d c t fits child alive v there in
+                    let here : get_elem? words t ≡ some (w ++ [ d ]) =
+                        files.child s d t w is_state word fits child alive in
+                    let (own_t, entry_t) = has_some own t (omega only (at_bound words t here, long)) in
+                    let leads : LeadsTo kind patterns words 1 (w ++ [ d ]) g =
+                        child_goes_on w d t h g own_t alive here entry_t (goes d h fits passes)
+                          (elim either [
+                            | inl ((on, o, entry_o, named), is) ↦
+                                inl
+                                  (does_stop.0 on, (λ none_here. named (same_some (sym entry_o ∙ entry_t) ∙ none_here)),
+                                      is)
+                            | inr (unnamed, is) ↦
+                                inr ((λ does. not_named own_t
+                                    (λ named. unnamed (does_stop.1 does, own_t, entry_t, named))), is)
+                          ]) in
+                    let leads_c : LeadsTo kind patterns words 1 (v ++ [ c ]) g =
+                        subst (λ it. LeadsTo kind patterns words 1 (it ++ [ c ]) g) same_v
+                          (subst (λ it. LeadsTo kind patterns words 1 (w ++ [ it ]) g) same_c leads) in
+                    (leads_c, leads_below 1 (v ++ [ c ]) g leads_c)
+              ];
+          }
+        where
+          not_named : (o : ℕ) → (o ≢ 0 → ⊥) → o ≡ 0
+          not_named zero _ = refl
+          not_named (suc o) never = absurd (never (λ is. absurd (omega only (is))))

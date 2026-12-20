@@ -1,0 +1,315 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `trie.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Inserting {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Order use same_some
+from Rattle.aho_corasick.crate.proofs.Rows use Grown, grown, in_row, seen
+from Rattle.aho_corasick.crate.proofs.Symbols use at_mapped
+from Rattle.aho_corasick.crate.proofs.Tries use
+    closes_hidden, closes_new, closes_same, deep_more, first_files, hidden_now, kept_now, new_state, on_path
+from Rattle.aho_corasick.specs.Automaton use
+    Deep, Files, IsTrie, IsWordBelow, Kept, OwnBelow, Reaches, as_symbols, class, symbols
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard, trie-Trie
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, take_next
+from native.List use
+    get_elem?, length, length-append, length-map, length-replicate, length-take_of_le, replicate, set, take, take-nil,
+    take_of_length-le
+from native.Nat use le-mul_of_pos_right
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+two_zeros : {one two list : List ℕ} → one ≡ [] → two ≡ one ++ [ 0 ] → list ≡ two ++ [ 0 ] → list ≡ 0 ∷ 0 ∷ []
+two_zeros empty first second = second ∙ ap (λ it. it ++ [ 0 ]) (first ∙ ap (λ it. it ++ [ 0 ]) empty)
+
+first_deep : Deep ([] ∷ [] ∷ []) (0 ∷ 0 ∷ [])
+first_deep = (refl, λ s w there. go s w there)
+  where
+    go : (s : ℕ) (w : List ℕ) → get_elem? ([] ∷ [] ∷ []) s ≡ some w → get_elem? (0 ∷ 0 ∷ []) s ≡ some (length w)
+    go zero w there = ap (λ it. some (length it)) (same_some there)
+    go (suc zero) w there = ap (λ it. some (length it)) (same_some there)
+    go (suc (suc _)) w there = absurd (some-ne-none w (sym there))
+
+pub trie-impl-Trie-new-returns : needs.trie-impl-Trie-new-returns-goal
+trie-impl-Trie-new-returns known kind patterns =
+    let table = known.borrow-resize_with_copies.new in
+    let size = 2 * known.args.stride in
+    let is : table ≡ replicate (size - 0) 0 =
+        known.resize_with_copies.ensures.value
+        ∙ ap (λ it. take size it ++ replicate (size - length it) 0) known.new-table.ensures.value
+        ∙ ap (λ it. it ++ replicate (size - 0) 0) (take-nil size) in
+    ([] ∷ [] ∷ [],
+      subst (λ it. Files kind patterns known.args.stride 0 [] ([] ∷ [] ∷ []) table it known.new.result)
+        (sym (two_zeros known.new-own.ensures.value known.push.ensures.value known.push-2.ensures.value))
+        (subst (Files kind patterns known.args.stride 0 [] ([] ∷ [] ∷ []) table (0 ∷ 0 ∷ []))
+            (sym known.new.ensures.value)
+          (first_files kind patterns known.args.stride table
+            (omega only (ap length is, length-replicate {A = ℕ} (size - 0) 0))
+            (λ i t there.
+              let here : get_elem? (replicate (size - 0) 0) i ≡ some t = ap (λ it. get_elem? it i) (sym is) ∙ there in
+              let short : i < size - 0 =
+                  omega only (at_bound (replicate (size - 0) 0) i here, length-replicate {A = ℕ} (size - 0) 0) in
+              same_some (sym here ∙ at_replicate (size - 0) i 0 short)))),
+      subst (Deep ([] ∷ [] ∷ []))
+        (sym (two_zeros known.new-depth.ensures.value known.push-3.ensures.value known.push-4.ensures.value))
+            first_deep)
+
+pub trie-impl-Trie-follow-returns-then-next-ne0 : needs.trie-impl-Trie-follow-returns-then-next-ne0-goal
+trie-impl-Trie-follow-returns-then-next-ne0 known kind patterns words n extra files deep word is_state long =
+    let old = known.args.self.old in
+    let there : get_elem? old.table (known.args.s * known.args.stride + known.args.symbol) ≡ some
+        known.element-value.value =
+        ap (get_elem? old.table) (sym known.entry.is)
+            ∙ seen known.entry.result known.deref-next.ensures.value known.element-value.is in
+    subst (Reaches kind patterns known.args.stride n (extra ++ [ known.args.symbol ]) known.element-value.value)
+        (sym known.end-self)
+      (words, on_path extra known.args.symbol files, deep,
+        files.child known.args.s known.args.symbol known.element-value.value extra is_state word
+            known.requires.unnamed-1.1 there
+          known.if-next-ne0.is,
+        known.if-next-ne0.is)
+
+pub trie-impl-Trie-follow-returns : needs.trie-impl-Trie-follow-returns-goal
+trie-impl-Trie-follow-returns known kind patterns words n extra files deep word is_state long =
+    let old = known.args.self.old in
+    let stride = known.args.stride in
+    let new = known.len-new.result in
+    let w : List ℕ = extra ++ [ known.args.symbol ] in
+    let entry = known.args.s * stride + known.args.symbol in
+    let count : new ≡ length words = known.len-new.ensures.value ∙ files.own_long in
+    let there : get_elem? old.table entry ≡ some 0 =
+        ap (get_elem? old.table) (sym known.entry.is)
+        ∙ seen known.entry.result known.deref-next.ensures.value known.element-value.is
+            ∙ ap some known.if-next-ne0.is in
+    let wrote : known.borrow-deref_mut.new ≡ set old.table entry (length words) =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ it. set it known.entry.result new) known.deref_mut.ensures.before
+        ∙ ap (λ it. set old.table it new) known.entry.is ∙ ap (set old.table entry) count in
+    let wide_is : known.borrow-resize_with_copies.new
+          ≡ take ((length words + 1) * stride) (set old.table entry (length words))
+            ++ replicate ((length words + 1) * stride - length (set old.table entry (length words))) 0 =
+        known.resize_with_copies.ensures.value
+        ∙ ap (λ it. take ((it + 1) * stride) known.borrow-deref_mut.new
+            ++ replicate ((it + 1) * stride - length known.borrow-deref_mut.new) 0) count
+        ∙ ap (λ it. take ((length words + 1) * stride) it ++ replicate ((length words + 1) * stride - length it) 0)
+            wrote in
+    let wide : Grown old.table known.borrow-resize_with_copies.new entry (length words) (length words) stride =
+        subst (λ it. Grown old.table it entry (length words) (length words) stride) (sym wide_is)
+          (grown old.table entry (length words) (length words) stride files.table_long
+            (in_row known.args.s (length words) stride known.args.symbol (at_bound words known.args.s word)
+              known.requires.unnamed-1.1)) in
+    let depth_is : known.borrow-push-2.new ≡ old.depth ++ [ length w ] =
+        known.push-2.ensures.value
+        ∙ ap (λ it. old.depth ++ [ it ]) (omega only (long, length-append extra [ known.args.symbol ])) in
+    subst (Reaches kind patterns stride n w new) (sym known.end-self)
+      (words ++ [ w ],
+        subst (λ it. Files kind patterns stride n w (words ++ [ w ]) known.borrow-resize_with_copies.new it old.homes)
+          (sym known.push.ensures.value)
+          (new_state extra known.args.symbol known.args.s files is_state word known.requires.unnamed-1.1 there
+            known.borrow-resize_with_copies.new wide),
+        subst (Deep (words ++ [ w ])) (sym depth_is) (deep_more words old.depth w deep),
+        ap (get_elem? (words ++ [ w ])) count ∙ at_end words w,
+        omega only (count, at_bound words known.args.s word, is_state))
+
+-- ---- One pattern
+
+state_below : {kind : MatchKind} {patterns : List (List ℕ)} {stride n : ℕ} {extra : List ℕ} {s : ℕ} {trie : trie-Trie}
+    → Reaches kind patterns stride n extra s trie → s < length trie.own
+state_below {s} (words, files, _, word, _) = omega only (at_bound words s word, files.own_long)
+
+pub trie-impl-Trie-insert-in_bounds-value : needs.trie-impl-Trie-insert-in_bounds-value-goal
+trie-impl-Trie-insert-in_bounds-value known =
+    omega only (state_below known.walk.invariant.0, ap length known.deref.ensures.value)
+
+pub trie-impl-Trie-insert-in_bounds-value-2 : needs.trie-impl-Trie-insert-in_bounds-value-2-goal
+trie-impl-Trie-insert-in_bounds-value-2 known =
+    omega only (state_below known.walk.invariant.0, ap length known.deref-2.ensures.value)
+
+pub trie-impl-Trie-insert-in_bounds-value-3 : needs.trie-impl-Trie-insert-in_bounds-value-3-goal
+trie-impl-Trie-insert-in_bounds-value-3 known =
+    omega only (state_below known.walk.invariant.0, ap length known.deref_mut.ensures.before)
+
+-- The symbols of a pattern.
+the_pattern : (classes : List ℕ) (patterns : List (List ℕ)) (n : ℕ) (pattern read : List ℕ)
+    → get_elem? patterns n ≡ some pattern → read ≡ pattern
+    → get_elem? (as_symbols classes patterns) n ≡ some (symbols classes read)
+the_pattern classes patterns n pattern read is same =
+    at_mapped (symbols classes) patterns n pattern is ∙ ap (λ it. some (symbols classes it)) (sym same)
+
+class_is : (classes : List ℕ) (byte value : ℕ) → get_elem? classes byte ≡ some value → class classes byte ≡ value
+class_is [] _ value is = absurd (some-ne-none value (sym is))
+class_is (_ ∷ _) zero _ is = same_some is
+class_is (_ ∷ classes) (suc byte) value is = class_is classes byte value is
+
+pub trie-impl-Trie-insert-follow-s-requires-clause-unnamed-1 :
+    needs.trie-impl-Trie-insert-follow-s-requires-clause-unnamed-1-goal
+trie-impl-Trie-insert-follow-s-requires-clause-unnamed-1 known =
+    let (words, files, _, _, _) = known.walk.invariant.0 in
+    let byte = known.element-pattern.value in
+    (state_below known.walk.invariant.0,
+      subst (λ it. it < known.args.stride)
+          (class_is known.args.classes.now byte known.element-classes.value known.element-classes.is)
+        (known.requires.classes byte known.ranges-pattern.value),
+      files.table_long ∙ ap (λ it. it * known.args.stride) (sym files.own_long))
+
+symbol_at : (classes : List ℕ) (text : List ℕ) (i byte : ℕ) → get_elem? text i ≡ some byte
+    → get_elem? (symbols classes text) i ≡ some (class classes byte)
+symbol_at _ [] _ byte is = absurd (some-ne-none byte (sym is))
+symbol_at classes (_ ∷ _) zero _ is = ap (λ it. some (class classes it)) (same_some is)
+symbol_at classes (_ ∷ text) (suc i) byte is = symbol_at classes text i byte is
+
+-- Only for `LeftmostFirst` does an earlier pattern hide a later one.
+hides_is : {kind : MatchKind} {hides : Bool}
+    → ((kind ≡ LeftmostFirst) × (hides ≡ true)) ⊎ ((kind ≡ Standard) × (hides ≡ false))
+      ⊎ ((kind ≡ LeftmostLongest) × (hides ≡ false))
+    → (hides ≡ true → kind ≡ LeftmostFirst) × (kind ≡ LeftmostFirst → hides ≡ true)
+hides_is way = grind_qf
+
+pub trie-impl-Trie-insert-walk-preserved : needs.trie-impl-Trie-insert-walk-preserved-goal
+trie-impl-Trie-insert-walk-preserved known =
+    let kind = known.args.kind in
+    let classes = known.args.classes.now in
+    let P = as_symbols classes known.args.patterns.now in
+    let n = known.args.number in
+    let i = known.walk.i in
+    let pattern = symbols classes known.deref-pattern.result.now in
+    let (words, files, deep, word, is_state) = known.walk.invariant.0 in
+    let early : i < length known.deref-pattern.result.now = omega only (known.walk-test.is, known.len.ensures.value) in
+    let long : length pattern ≡ length known.deref-pattern.result.now =
+        length-map known.deref-pattern.result.now (class classes) in
+    let next : take known.i.result pattern ≡ take i pattern ++ [ known.element-classes.value ] =
+        ap (λ it. take it pattern) (omega only (known.i.is))
+        ∙ take_next pattern i
+            (symbol_at classes known.deref-pattern.result.now i known.element-pattern.value known.element-pattern.is)
+        ∙ ap (λ it. take i pattern ++ [ it ])
+            (class_is classes known.element-pattern.value known.element-classes.value known.element-classes.is) in
+    (subst (λ it. Reaches kind P known.args.stride n it known.follow-s.result known.borrow-follow.new) (sym next)
+        (known.follow-s.ensures.value kind P words n (take i pattern) files deep word is_state
+          (length-take_of_le i pattern (omega only (early, long)))),
+      (λ hides j less.
+        let cases : (j < i) ⊎ (j ≡ i) = omega only (less, known.i.is) in
+        elim cases [
+          | inl before ↦ known.walk.invariant.1 hides j before
+          | inr last ↦
+              elim known.not-then-hides.branch [
+                | inl way ↦ absurd (false≢true (sym way.if-hides.is ∙ hides))
+                | inr way ↦
+                    subst (λ it. IsWordBelow kind P n (take it pattern) → ⊥) (sym last)
+                      (files.owns known.walk.s 0 (take i pattern) is_state word
+                        (seen known.walk.s way.deref.ensures.value way.element-value.is ∙ ap some way.if-deref-ne0.is))
+              ]
+        ]),
+      omega only (known.follow-s.ensures.size, known.walk.invariant.2, known.i.is),
+      omega only (early, known.i.is))
+
+pub trie-impl-Trie-insert-cast-s-2 : needs.trie-impl-Trie-insert-cast-s-2-goal
+trie-impl-Trie-insert-cast-s-2 known =
+    let room = known.requires.room known.element-patterns.value known.element-patterns.is in
+    let wide = le-mul_of_pos_right {m = known.args.stride}
+          (length known.args.self.old.own + length known.element-patterns.value)
+          (omega only (known.requires.classes 0 omega)) in
+    omega only
+      (room, wide, state_below known.walk.invariant.0, known.walk.invariant.2, known.walk.invariant.3,
+        ap length known.deref-pattern.ensures.value)
+
+pub trie-impl-Trie-insert-returns-then-deref-ne0 : needs.trie-impl-Trie-insert-returns-then-deref-ne0-goal
+trie-impl-Trie-insert-returns-then-deref-ne0 known =
+    let classes = known.args.classes.now in
+    let P = as_symbols classes known.args.patterns.now in
+    let n = known.args.number in
+    let stride = known.args.stride in
+    let i = known.walk.i in
+    let pattern = symbols classes known.deref-pattern.result.now in
+    let old = known.walk.self in
+    let (words, files, deep, word, is_state) = known.walk.invariant.0 in
+    let early : i < length pattern =
+        omega only
+          (known.walk-test.is, known.len.ensures.value, length-map known.deref-pattern.result.now (class classes)) in
+    let hiding : ((known.args.kind ≡ LeftmostFirst) × (known.match-kind.hides ≡ true))
+          ⊎ ((known.args.kind ≡ Standard) × (known.match-kind.hides ≡ false))
+          ⊎ ((known.args.kind ≡ LeftmostLongest) × (known.match-kind.hides ≡ false)) =
+        elim known.match-kind.branch [
+          | inl way ↦ inl (way.in-LeftmostFirst.is, way.hides-is)
+          | inr (inl way) ↦ inr (inl (way.in-Standard.is, way.hides-is))
+          | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.hides-is))
+        ] in
+    let is_first : known.args.kind ≡ LeftmostFirst = (hides_is hiding).0 known.if-hides.is in
+    let is_word : IsWordBelow known.args.kind P n (take i pattern) =
+        named known.element-value.value known.if-deref-ne0.is
+          (files.owns known.walk.s known.element-value.value (take i pattern) is_state word
+            (seen known.walk.s known.deref.ensures.value known.element-value.is)) in
+    let is_pattern : get_elem? P n ≡ some pattern =
+        the_pattern classes known.args.patterns.now n known.element-patterns.value known.deref-pattern.result.now
+          known.element-patterns.is known.deref-pattern.ensures.value in
+    subst (IsTrie known.args.kind P stride (suc n)) (sym known.end-self)
+      (words,
+        subst (Files known.args.kind P stride (suc n) [] words old.table old.own) (sym known.push.ensures.value)
+          (closes_hidden (take i pattern) pattern files is_pattern is_word
+            (subst (λ it. IsWordBelow it P n (take i pattern) → Kept it P n → ⊥) (sym is_first)
+              (hidden_now P n i pattern is_pattern early) is_word)),
+        deep)
+  where
+    named : {kind : MatchKind} {patterns : List (List ℕ)} {n : ℕ} {w : List ℕ} (o : ℕ) → o ≢ 0
+        → OwnBelow kind patterns n w o → IsWordBelow kind patterns n w
+    named zero other _ = absurd (other refl)
+    named (suc p) _ (below, (kept, is, _)) = (p, below, kept, is)
+
+pub trie-impl-Trie-insert-returns : needs.trie-impl-Trie-insert-returns-goal
+trie-impl-Trie-insert-returns known =
+    let classes = known.args.classes.now in
+    let P = as_symbols classes known.args.patterns.now in
+    let n = known.args.number in
+    let s = known.walk.s in
+    let stride = known.args.stride in
+    let i = known.walk.i in
+    let pattern = symbols classes known.deref-pattern.result.now in
+    let old = known.walk.self in
+    let (words, files, deep, word, is_state) = known.walk.invariant.0 in
+    let full : length pattern ≤ i =
+        omega only
+          (known.walk-test.is, known.len.ensures.value, length-map known.deref-pattern.result.now (class classes)) in
+    let path : take i pattern ≡ pattern = take_of_length-le pattern full in
+    let is_pattern : get_elem? P n ≡ some pattern =
+        the_pattern classes known.args.patterns.now n known.element-patterns.value known.deref-pattern.result.now
+          known.element-patterns.is known.deref-pattern.ensures.value in
+    let hiding : ((known.args.kind ≡ LeftmostFirst) × (known.match-kind.hides ≡ true))
+          ⊎ ((known.args.kind ≡ Standard) × (known.match-kind.hides ≡ false))
+          ⊎ ((known.args.kind ≡ LeftmostLongest) × (known.match-kind.hides ≡ false)) =
+        elim known.match-kind.branch [
+          | inl way ↦ inl (way.in-LeftmostFirst.is, way.hides-is)
+          | inr (inl way) ↦ inr (inl (way.in-Standard.is, way.hides-is))
+          | inr (inr way) ↦ inr (inr (way.in-LeftmostLongest.is, way.hides-is))
+        ] in
+    let kept : Kept known.args.kind P n =
+        kept_now known.args.kind P n pattern is_pattern
+          (λ first j less.
+            known.walk.invariant.1 ((hides_is hiding).1 first) j (omega only (less, full))) in
+    let there : get_elem? words s ≡ some pattern = word ∙ ap some path in
+    subst (IsTrie known.args.kind P stride (suc n)) (sym known.end-self)
+      (words,
+        subst (Files known.args.kind P stride (suc n) [] words old.table known.if-deref-eq0.self-own)
+          (sym known.push-2.ensures.value)
+          (elim known.if-deref-eq0.branch [
+            | inl way ↦
+                subst (λ it. Files known.args.kind P stride (suc n) [] words old.table it (old.homes ++ [ s ]))
+                  (sym
+                    (way.self-own-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+                      ∙ ap (λ it. set it s (n + 1)) way.deref_mut.ensures.before ∙ ap (set old.own s) (omega)))
+                  (closes_new (take i pattern) pattern files is_pattern s is_state there path kept
+                    (seen s known.deref-2.ensures.value known.element-value.is ∙ ap some way.if-deref-eq0.is))
+            | inr way ↦
+                subst (λ it. Files known.args.kind P stride (suc n) [] words old.table it (old.homes ++ [ s ]))
+                  (sym way.self-own-is)
+                  (closes_same (take i pattern) pattern files is_pattern s is_state there path kept
+                    known.element-value.value way.if-deref-eq0.is
+                    (seen s known.deref-2.ensures.value known.element-value.is))
+          ]),
+        deep)

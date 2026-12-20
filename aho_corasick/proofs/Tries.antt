@@ -1,0 +1,342 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The trie stays right as it grows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.aho_corasick.crate.proofs.Order use cover, same_some
+from Rattle.aho_corasick.crate.proofs.Rows use Grown, in_row, pushed, same_entry, still_there
+from Rattle.aho_corasick.specs.Automaton use Begins, Deep, Files, IsWordBelow, Kept, OwnBelow
+from Rattle.aho_corasick.types use LeftmostFirst, LeftmostLongest, MatchKind, Standard
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_set, same_or_not
+from native.List use
+    drop, drop-eq-get_or-cons, get_elem?, get_or, length, length-append, length-set, set, take, take-append-drop,
+        take_left
+from std.List use List, [], append-nil, append_assoc, append_cancel_right, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+last_is : (a b : List ℕ) (c d : ℕ) → a ++ [ c ] ≡ b ++ [ d ] → c ≡ d
+last_is a b c d is =
+    let long : length a ≡ length b = omega only (ap length is, length-append a [ c ], length-append b [ d ]) in
+    same_some (sym (at_end a c) ∙ ap (get_elem? (a ++ [ c ])) long ∙ ap (λ it. get_elem? it (length b)) is ∙ at_end b d)
+
+pub front_is : (a b : List ℕ) (c d : ℕ) → a ++ [ c ] ≡ b ++ [ d ] → (a ≡ b) × (c ≡ d)
+front_is a b c d is =
+    let last : c ≡ d = last_is a b c d is in
+    (append_cancel_right a b [ d ] (ap (λ it. a ++ [ it ]) (sym last) ∙ is), last)
+
+mod _ {kind : MatchKind} {patterns : List (List ℕ)} {stride n : ℕ} {words : List (List ℕ)} {table own homes : List ℕ}
+    where
+  begins_more : (extra : List ℕ) (c : ℕ) (w : List ℕ) → Begins kind patterns n extra w
+      → Begins kind patterns n (extra ++ [ c ]) w
+  begins_more extra c w (inl it) = inl it
+  begins_more extra c w (inr (rest, is)) =
+      inr (rest ++ [ c ], ap (λ it. it ++ [ c ]) is ∙ append_assoc w rest [ c ])
+
+  -- The path goes on to a state that is there.
+  pub on_path : (extra : List ℕ) (c : ℕ) → Files kind patterns stride n extra words table own homes
+      → Files kind patterns stride n (extra ++ [ c ]) words table own homes
+  on_path extra c files =
+      record {
+        root = files.root;
+        zeroth = files.zeroth;
+        own_long = files.own_long;
+        table_long = files.table_long;
+        apart = files.apart;
+        known = λ s w is_state word. begins_more extra c w (files.known s w is_state word);
+        child = files.child;
+        parent = files.parent;
+        owns = files.owns;
+        homes_long = files.homes_long;
+        every = files.every;
+      }
+
+  -- It goes on to a new state.
+  mod _ (extra : List ℕ) (c s : ℕ) (files : Files kind patterns stride n extra words table own homes)
+      (is_state : s ≢ 0) (word : get_elem? words s ≡ some extra) (small : c < stride)
+      (missing : get_elem? table (s * stride + c) ≡ some 0) (wide : List ℕ)
+      (grown : Grown table wide (s * stride + c) (length words) (length words) stride) where
+    inside : s < length words
+    inside = at_bound words s word
+
+    some_words : 0 < length words
+    some_words = omega only (inside)
+
+    -- No state has the word yet.
+    is_new : (t : ℕ) → t ≢ 0 → get_elem? words t ≡ some (extra ++ [ c ]) → ⊥
+    is_new t other there =
+        let (u, is_one, _, above, entry) = files.parent t c extra other there in
+        let same : u ≡ s = files.apart u s extra is_one is_state above word in
+        other (same_some (sym entry ∙ ap (λ it. get_elem? table (it * stride + c)) same ∙ missing))
+
+    no_word_yet : IsWordBelow kind patterns n (extra ++ [ c ]) → ⊥
+    no_word_yet (p, below, kept, is) =
+        let (t, _, other, there) = files.every p (extra ++ [ c ]) below kept is in
+        is_new t other there
+
+    pub new_state : Files kind patterns stride n (extra ++ [ c ]) (words ++ [ extra ++ [ c ] ]) wide (own ++ [ 0 ])
+        homes
+    new_state =
+        record {
+          root = still_there words (extra ++ [ c ]) 1 files.root;
+          zeroth = still_there words (extra ++ [ c ]) 0 files.zeroth;
+          own_long = length-append own [ 0 ] ∙ omega only (files.own_long, length-append words [ extra ++ [ c ] ]);
+          table_long =
+            grown.long ∙ ap (λ it. it * stride) (omega only (length-append words [ extra ++ [ c ] ]));
+          apart = λ a b w one two here there.
+            elim (pushed words (extra ++ [ c ]) a w here) [
+              | inl (_, old) ↦
+                  elim (pushed words (extra ++ [ c ]) b w there) [
+                    | inl (_, older) ↦ files.apart a b w one two old older
+                    | inr (_, is) ↦ absurd (is_new a one (old ∙ ap some (sym is)))
+                  ]
+              | inr (last, is) ↦
+                  elim (pushed words (extra ++ [ c ]) b w there) [
+                    | inl (_, old) ↦ absurd (is_new b two (old ∙ ap some (sym is)))
+                    | inr (also, _) ↦ last ∙ sym also
+                  ]
+            ];
+          known = λ a w one here.
+            elim (pushed words (extra ++ [ c ]) a w here) [
+              | inl (_, old) ↦ begins_more extra c w (files.known a w one old)
+              | inr (_, is) ↦ inr ([], is ∙ sym (append-nil w))
+            ];
+          child = λ a d t w one here fits entry alive.
+            elim (pushed words (extra ++ [ c ]) a w here) [
+              | inl (early, old) ↦
+                  elim (grown.front (a * stride + d) t (in_row a (length words) stride d early fits) entry) [
+                    | inl (at_it, is_last) ↦
+                        let (same, also) = same_entry a s stride d c fits small at_it in
+                        let parts : w ≡ extra = same_some (sym old ∙ ap (get_elem? words) same ∙ word) in
+                        ap (get_elem? (words ++ [ extra ++ [ c ] ])) is_last ∙ at_end words (extra ++ [ c ])
+                        ∙ ap some (ap (λ it. it ++ [ c ]) (sym parts) ∙ ap (λ it. w ++ [ it ]) (sym also))
+                    | inr (_, before) ↦
+                        still_there words (extra ++ [ c ]) t (files.child a d t w one old fits before alive)
+                  ]
+              | inr (last, _) ↦
+                  absurd (alive (grown.back (a * stride + d) t (omega only (ap (λ it. it * stride) last)) entry))
+            ];
+          parent = λ t d w alive here.
+            elim (pushed words (extra ++ [ c ]) t (w ++ [ d ]) here) [
+              | inl (_, old) ↦
+                  let (u, one, fits, above, entry) = files.parent t d w alive old in
+                  (u, one, fits, still_there words (extra ++ [ c ]) u above,
+                    grown.keeps (u * stride + d) t
+                      (λ at_it. alive (same_some (sym entry ∙ ap (get_elem? table) at_it ∙ missing))) entry)
+              | inr (last, is) ↦
+                  let (parts, also) = front_is extra w c d is in
+                  (s, is_state, subst (λ it. it < stride) also small,
+                    still_there words (extra ++ [ c ]) s (word ∙ ap some parts),
+                    ap (λ it. get_elem? wide (s * stride + it)) (sym also) ∙ grown.written ∙ ap some (sym last))
+            ];
+          owns = λ a o w one here entry.
+            elim (pushed words (extra ++ [ c ]) a w here) [
+              | inl (early, old) ↦
+                  elim (pushed own 0 a o entry) [
+                    | inl (_, before) ↦ files.owns a o w one old before
+                    | inr (last, _) ↦ absurd (omega only (early, last, files.own_long))
+                  ]
+              | inr (last, is) ↦
+                  elim (pushed own 0 a o entry) [
+                    | inl (early, _) ↦ absurd (omega only (early, last, files.own_long))
+                    | inr (_, none_yet) ↦
+                        subst (OwnBelow kind patterns n w) none_yet
+                          (λ is_word. no_word_yet (subst (IsWordBelow kind patterns n) (sym is) is_word))
+                  ]
+            ];
+          homes_long = files.homes_long;
+          every = λ p w below kept is.
+            let (t, home, one, there) = files.every p w below kept is in
+            (t, home, one, still_there words (extra ++ [ c ]) t there);
+        }
+
+  -- ---- The pattern `n` is done
+
+  mod _ (extra pattern : List ℕ) (files : Files kind patterns stride n extra words table own homes)
+      (is_pattern : get_elem? patterns n ≡ some pattern) where
+    closes : (own' : List ℕ) (home : ℕ) → length own' ≡ length words
+        → ((w : List ℕ) → Begins kind patterns n extra w → Begins kind patterns (suc n) [] w)
+        → ((s o : ℕ) (w : List ℕ) → s ≢ 0 → get_elem? words s ≡ some w → get_elem? own' s ≡ some o
+            → OwnBelow kind patterns (suc n) w o)
+        → (Kept kind patterns n → (home ≢ 0) × (get_elem? words home ≡ some pattern))
+        → Files kind patterns stride (suc n) [] words table own' (homes ++ [ home ])
+    closes own' home long begins owned at_home =
+        record {
+          root = files.root;
+          zeroth = files.zeroth;
+          own_long = long;
+          table_long = files.table_long;
+          apart = files.apart;
+          known = λ s w is_state word. begins w (files.known s w is_state word);
+          child = files.child;
+          parent = files.parent;
+          owns = owned;
+          homes_long = length-append homes [ home ] ∙ omega only (files.homes_long);
+          every = λ p w below kept is.
+            elim (same_or_not p n) [
+              | inl same ↦
+                  let (is_state, there) = at_home (subst (Kept kind patterns) same kept) in
+                  (home,
+                    ap (get_elem? (homes ++ [ home ])) (omega only (same, files.homes_long)) ∙ at_end homes home,
+                    is_state,
+                    there ∙ sym is_pattern ∙ ap (get_elem? patterns) (sym same) ∙ is)
+              | inr other ↦
+                  let (s, place, is_state, there) = files.every p w (omega only (below, other)) kept is in
+                  (s, still_there homes home p place, is_state, there)
+            ];
+        }
+
+    later : (w : List ℕ) → IsWordBelow kind patterns n w → IsWordBelow kind patterns (suc n) w
+    later w (p, below, kept, is) = (p, omega only (below), kept, is)
+
+    -- What is so for `n` patterns is so for one more, if that one isn't this word.
+    still_owns : (w : List ℕ) (o : ℕ) → (Kept kind patterns n → w ≢ pattern ⊎ (o ≢ 0)) → OwnBelow kind patterns n w o
+        → OwnBelow kind patterns (suc n) w o
+    still_owns w (suc o) _ (below, owns) = (omega only (below), owns)
+    still_owns w zero other owns =
+        λ (p, below, kept, is).
+          elim (same_or_not p n) [
+            | inl same ↦
+                elim (other (subst (Kept kind patterns) same kept)) [
+                  | inl differs ↦ differs (same_some (sym is ∙ ap (get_elem? patterns) same ∙ is_pattern))
+                  | inr alive ↦ alive refl
+                ]
+            | inr before ↦ owns (p, omega only (below, before), kept, is)
+          ]
+
+    mod _ (s : ℕ) (is_state : s ≢ 0) (word : get_elem? words s ≡ some pattern) (path : extra ≡ pattern)
+        (kept : Kept kind patterns n) where
+      begins_full : (w : List ℕ) → Begins kind patterns n extra w → Begins kind patterns (suc n) [] w
+      begins_full w (inl (v, is_word, rest, is)) = inl (v, later v is_word, rest, is)
+      begins_full w (inr (rest, is)) = inl (pattern, (n, omega, kept, is_pattern), rest, sym path ∙ is)
+
+      pub closes_same : (o : ℕ) → o ≢ 0 → get_elem? own s ≡ some o
+          → Files kind patterns stride (suc n) [] words table own (homes ++ [ s ])
+      closes_same o named is_o =
+          closes own s files.own_long begins_full
+            (λ t p w one here entry.
+              still_owns w p
+                (λ _.
+                  elim (same_or_not t s) [
+                    | inl same ↦
+                        inr (λ none. named (same_some (sym is_o ∙ ap (get_elem? own) (sym same) ∙ entry) ∙ none))
+                    | inr other ↦
+                        inl (λ is. other (files.apart t s pattern one is_state (here ∙ ap some is) word))
+                  ])
+                (files.owns t p w one here entry))
+            (λ _. (is_state, word))
+
+      pub closes_new : get_elem? own s ≡ some 0
+          → Files kind patterns stride (suc n) [] words table (set own s (suc n)) (homes ++ [ s ])
+      closes_new unnamed =
+          closes (set own s (suc n)) s (length-set own s (suc n) ∙ files.own_long) begins_full
+            (λ t p w one here entry.
+              elim (at_set own s t (suc n) entry) [
+                | inl (same, is) ↦
+                    let words_same : w ≡ pattern =
+                        same_some (sym here ∙ ap (get_elem? words) same ∙ word) in
+                    subst (λ it. OwnBelow kind patterns (suc n) it p) (sym words_same)
+                      (subst (OwnBelow kind patterns (suc n) pattern) (sym is)
+                        (omega, (kept, is_pattern, λ q less earlier.
+                          files.owns s 0 pattern is_state word unnamed
+                            (q, less, also_kept kind q less earlier kept, earlier))))
+                | inr (other, before) ↦
+                    still_owns w p
+                      (λ _. inl (λ is. other (files.apart t s pattern one is_state (here ∙ ap some is) word)))
+                      (files.owns t p w one here before)
+              ])
+            (λ _. (is_state, word))
+        where
+          also_kept : (kind : MatchKind) (q : ℕ) → q < n → get_elem? patterns q ≡ some pattern
+              → Kept kind patterns n → Kept kind patterns q
+          also_kept Standard _ _ _ _ = tt
+          also_kept LeftmostLongest _ _ _ _ = tt
+          also_kept LeftmostFirst q less earlier kept =
+              λ r before (w, c, rest, one, other).
+                kept r (omega only (less, before)) (w, c, rest, one, is_pattern ∙ sym earlier ∙ other)
+
+    -- An earlier pattern hides this one.
+    pub closes_hidden : IsWordBelow kind patterns n extra → (Kept kind patterns n → ⊥)
+        → Files kind patterns stride (suc n) [] words table own (homes ++ [ 0 ])
+    closes_hidden is_word hidden =
+        closes own 0 files.own_long
+          (λ w begins.
+            elim begins [
+              | inl (v, below, rest, is) ↦ inl (v, later v below, rest, is)
+              | inr (rest, is) ↦ inl (extra, later extra is_word, rest, is)
+            ])
+          (λ t p w one here entry. still_owns w p (λ kept. absurd (hidden kept)) (files.owns t p w one here entry))
+          (λ kept. absurd (hidden kept))
+
+-- A pattern that no earlier one hides is kept.
+pub kept_now : (kind : MatchKind) (patterns : List (List ℕ)) (n : ℕ) (pattern : List ℕ)
+    → get_elem? patterns n ≡ some pattern
+    → (kind ≡ LeftmostFirst → (j : ℕ) → j < length pattern → IsWordBelow kind patterns n (take j pattern) → ⊥)
+    → Kept kind patterns n
+kept_now Standard _ _ _ _ _ = tt
+kept_now LeftmostLongest _ _ _ _ _ = tt
+kept_now LeftmostFirst patterns n pattern is none_before =
+    λ q less (w, c, rest, one, other).
+      let (r, kept, v, this, more, parts, order) = cover LeftmostFirst patterns n q w less one in
+      let before : r < n = elim order
+          [ inl same ↦ omega only (same, less) | inr (_, first) ↦ omega only (first, less) ] in
+      let whole : pattern ≡ v ++ (more ++ (c ∷ rest)) =
+          same_some (sym is ∙ other) ∙ ap (λ it. it ++ (c ∷ rest)) parts ∙ append_assoc v more (c ∷ rest) in
+      none_before refl (length v)
+        (omega only (ap length whole, length-append v (more ++ (c ∷ rest)), length-append more (c ∷ rest)))
+        (r, before, kept, this ∙ ap some (sym (ap (take (length v)) whole ∙ take_left v (more ++ (c ∷ rest)))))
+
+pub hidden_now : (patterns : List (List ℕ)) (n i : ℕ) (pattern : List ℕ)
+    → get_elem? patterns n ≡ some pattern → i < length pattern
+    → IsWordBelow LeftmostFirst patterns n (take i pattern)
+    → Kept LeftmostFirst patterns n → ⊥
+hidden_now patterns n i pattern is short (q, less, _, one) kept =
+    kept q less
+      (take i pattern, get_or pattern i 0, drop (suc i) pattern, one,
+        is ∙ ap some (sym (take-append-drop i pattern)
+            ∙ ap (λ it. take i pattern ++ it) (drop-eq-get_or-cons pattern i 0 short)))
+
+-- ---- The length of each state's word
+
+pub deep_more : (words : List (List ℕ)) (depth : List ℕ) (w : List ℕ) → Deep words depth
+    → Deep (words ++ [ w ]) (depth ++ [ length w ])
+deep_more words depth w (long, deep) =
+    (length-append depth [ length w ] ∙ omega only (long, length-append words [ w ]),
+      λ s v there.
+        elim (pushed words w s v there) [
+          | inl (_, old) ↦ still_there depth (length w) s (deep s v old)
+          | inr (last, is) ↦
+              ap (get_elem? (depth ++ [ length w ])) (last ∙ sym long) ∙ at_end depth (length w)
+              ∙ ap (λ it. some (length it)) is
+        ])
+
+-- ---- The first one
+
+the_second : {A : Type 0} (a b : A) (i : ℕ) (v : A) → i ≢ 0 → get_elem? (a ∷ b ∷ []) i ≡ some v → (i ≡ 1) × (b ≡ v)
+the_second _ _ zero _ other _ = absurd (other refl)
+the_second _ _ (suc zero) _ _ found = (refl, same_some found)
+the_second _ _ (suc (suc _)) v _ found = absurd (some-ne-none v (sym found))
+
+pub first_files : (kind : MatchKind) (patterns : List (List ℕ)) (stride : ℕ) (table : List ℕ)
+    → length table ≡ 2 * stride
+    → ((i t : ℕ) → get_elem? table i ≡ some t → t ≡ 0)
+    → Files kind patterns stride 0 [] ([] ∷ [] ∷ []) table (0 ∷ 0 ∷ []) []
+first_files kind patterns stride table long zeros =
+    record {
+      root = refl;
+      zeroth = refl;
+      own_long = refl;
+      table_long = long;
+      apart = λ a b w one two here there.
+        (the_second [] [] a w one here).0 ∙ sym (the_second [] [] b w two there).0;
+      known = λ s w is_state word. inr ([], (the_second [] [] s w is_state word).1 ∙ sym (append-nil w));
+      child = λ s c t w _ _ _ entry alive. absurd (alive (zeros (s * stride + c) t entry));
+      parent = λ t c w alive there. absurd
+          (omega only (ap length (the_second [] [] t (w ++ [ c ]) alive there).1, length-append w [ c ]));
+      owns = λ s o w is_state _ entry.
+        subst (OwnBelow kind patterns 0 w) (the_second 0 0 s o is_state entry).1 (λ word. absurd (omega only (word.1)));
+      homes_long = refl;
+      every = λ p w less _ _. absurd (omega only (less));
+    }

@@ -1,0 +1,199 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a search for many patterns finds. Nothing here says how.
+--
+-- Texts and patterns are lists of bytes, and a byte is a number below 256. This file is all that a reader has to
+-- compare with the documentation of the Rust crate `aho-corasick`.
+
+mod Matches where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aho_corasick.types use
+    LeftmostFirst, LeftmostLongest, MatchKind, Standard, input-Anchored, No, Yes
+from RattleGenerated.Prelude use Err, Ok, Result, ⊤
+from native.Bool use leb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+pub use Rattle.core.specs.Text.Str as str
+
+-- What is searched for. A pattern's number is its index.
+pub record Searcher : Type 0 where
+  pub kind : MatchKind
+  pub ignores_case : Bool
+  pub patterns : List (List ℕ)
+
+-- What a builder has been told.
+pub record Settings : Type 0 where
+  pub kind : MatchKind
+  pub ignores_case : Bool
+
+-- Where a search looks: from `start` to `end`. If it's anchored, then a match has to start right at `start`.
+pub record Input : Type 0 where
+  pub haystack : List ℕ
+  pub start : ℕ
+  pub end : ℕ
+  pub is_anchored : Bool
+
+-- All of a text, from any start.
+abbrev pub whole : List ℕ → Input
+whole haystack = record { haystack = haystack; start = 0; end = length haystack; is_anchored = false }
+
+-- Only a part of it.
+abbrev pub part : List ℕ → (start end : ℕ) → Input
+part haystack start end = record { haystack = haystack; start = start; end = end; is_anchored = false }
+
+abbrev pub is_anchored : input-Anchored → Bool
+is_anchored No = false
+is_anchored Yes = true
+
+-- The pattern with this number, from `start` to `end`.
+pub record Match : Type 0 where
+  pub pattern : ℕ
+  pub start : ℕ
+  pub end : ℕ
+
+-- What a byte counts as. `A` to `Z` are 65 to 90, and `a` to `z` are 97 to 122.
+abbrev pub fold : (ignores_case : Bool) → ℕ → ℕ
+fold false byte = byte
+fold true byte = cond (leb 65 byte && leb byte 90) (byte + 32) byte
+
+-- Two texts count as the same if this is the same.
+abbrev pub folded : (ignores_case : Bool) → List ℕ → List ℕ
+folded ignores_case text = map (fold ignores_case) text
+
+-- ---- What a match is
+
+abbrev pub IsMatch : Searcher → Input → Match → Type 0
+IsMatch searcher input m =
+    (pattern : List ℕ) × (get_elem? searcher.patterns m.pattern ≡ some pattern)
+    × (m.end ≡ m.start + length pattern) × (input.start ≤ m.start) × (m.end ≤ input.end)
+    × (folded searcher.ignores_case (take (length pattern) (drop m.start input.haystack))
+      ≡ folded searcher.ignores_case pattern)
+    × (input.is_anchored ≡ true → m.start ≡ input.start)
+
+-- ---- Which match wins
+
+-- Both numbers are compared, and the second one only counts if the first ones are equal.
+abbrev pub Then : (a b : ℕ) → Type 0 → Type 0
+Then a b next = (a < b) ⊎ ((a ≡ b) × next)
+
+-- Standard: the one that ends first. If several end there, the longest, and then the pattern that was given first.
+-- LeftmostFirst: the one that starts first. If several start there, the pattern that was given first.
+-- LeftmostLongest: the one that starts first. If several start there, the longest, and then the first pattern.
+abbrev pub Precedes : MatchKind → Match → Match → Type 0
+Precedes Standard m other = Then m.end other.end (Then m.start other.start (m.pattern < other.pattern))
+Precedes LeftmostFirst m other = Then m.start other.start (m.pattern < other.pattern)
+Precedes LeftmostLongest m other = Then m.start other.start (Then other.end m.end (m.pattern < other.pattern))
+
+-- ---- What the searches give
+
+-- `find`: the match that precedes all others, or nothing if there is no match.
+abbrev pub Finds : Searcher → Input → Option Match → Type 0
+Finds searcher input none = (m : Match) → ¬ IsMatch searcher input m
+Finds searcher input (some m) =
+    IsMatch searcher input m
+    × ((other : Match) → IsMatch searcher input other → (other ≡ m) ⊎ Precedes searcher.kind m other)
+
+-- ---- `find_iter`
+
+-- The match is empty, and it is where the last one ended.
+abbrev pub IsAgain : (last : Option ℕ) → Match → Type 0
+IsAgain last m = (m.start ≡ m.end) × (last ≡ some m.end)
+
+-- What comes after a match that ended at `last`. An empty match right there is passed over: then the search starts one
+-- byte later.
+abbrev pub FindsNext : Searcher → Input → (last : Option ℕ) → Option Match → Type 0
+FindsNext searcher input last result =
+    (Finds searcher input result × ((m : Match) → result ≡ some m → ¬ IsAgain last m))
+    ⊎ ((m : Match) × Finds searcher input (some m) × IsAgain last m
+      × Finds searcher (record input { start = input.start + 1 }) result)
+
+-- All of them, in order. Each search starts where the last match ended.
+abbrev pub FindsAll : Searcher → Input → (last : Option ℕ) → List Match → Type 0
+FindsAll searcher input last [] = FindsNext searcher input last none
+FindsAll searcher input last (m ∷ rest) =
+    FindsNext searcher input last (some m)
+    × FindsAll searcher (record input { start = m.end }) (some m.end) rest
+
+-- Where an iterator is.
+pub record Finding : Type 0 where
+  pub searcher : Searcher
+  pub input : Input
+  pub last : Option ℕ
+
+abbrev pub moved_on : Finding → Option Match → Finding
+moved_on it none = it
+moved_on it (some m) = record it { input = record it.input { start = m.end }; last = some m.end }
+
+abbrev pub Steps : Finding → Option Match → Finding → Type 0
+Steps before result after = FindsNext before.searcher before.input before.last result × (after ≡ moved_on before result)
+
+-- ---- `find_overlapping_iter`
+
+-- `last` is the match before, if there was one. A later one ends later, or it ends there and is shorter, or it's a
+-- later pattern that is the same.
+abbrev pub IsLater : (last : Option Match) → Match → Type 0
+IsLater none m = ⊤
+IsLater (some last) m = Precedes Standard last m
+
+-- What comes after `last`: of the matches that are later, the one that precedes the others. So each match comes once.
+abbrev pub FindsAfter : Searcher → Input → (last : Option Match) → Option Match → Type 0
+FindsAfter searcher input last none = (m : Match) → IsMatch searcher input m → ¬ IsLater last m
+FindsAfter searcher input last (some m) =
+    IsMatch searcher input m × IsLater last m
+    × ((other : Match) → IsMatch searcher input other → IsLater last other → (other ≡ m) ⊎ Precedes Standard m other)
+
+-- Where such an iterator is.
+pub record FindingAll : Type 0 where
+  pub searcher : Searcher
+  pub input : Input
+  pub last : Option Match
+
+abbrev pub OverlappingSteps : FindingAll → Option Match → FindingAll → Type 0
+OverlappingSteps before none after = FindsAfter before.searcher before.input before.last none × (after ≡ before)
+OverlappingSteps before (some m) after =
+    FindsAfter before.searcher before.input before.last (some m) × (after ≡ record before { last = some m })
+
+-- ---- `replace_all`
+
+-- The text from `from` on, with each of these matches replaced by the text that has the pattern's number. A match that
+-- is `Passed` stays as it is.
+abbrev pub Replaced : {T : Type 0} (Passed : Match → Type 0) (gives : T → List ℕ → Type 0) (texts : List T)
+    (haystack : List ℕ) (from : ℕ) → List Match → (result : List ℕ) → Type 0
+Replaced _ _ _ haystack from [] result = result ≡ drop from haystack
+Replaced {T} Passed gives texts haystack from (m ∷ rest) result =
+    (Passed m × Replaced Passed gives texts haystack from rest result)
+    ⊎ (¬ Passed m
+      × (text : T) × (bytes : List ℕ) × (after : List ℕ) × (get_elem? texts m.pattern ≡ some text) × gives text bytes
+      × (result ≡ take (m.start - from) (drop from haystack) ++ bytes ++ after)
+      × Replaced Passed gives texts haystack m.end rest after)
+
+-- The match starts or ends inside a character.
+abbrev pub CutsChar : List ℕ → Match → Type 0
+CutsChar haystack m = ¬ (str.IsBoundary haystack m.start × str.IsBoundary haystack m.end)
+
+-- ---- Building
+
+-- `texts` gives these bytes, one list for each text.
+abbrev pub AreBytes : {T : Type 0} (gives : T → List ℕ → Type 0) → List T → List (List ℕ) → Type 0
+AreBytes {T} gives texts lists =
+    (length lists ≡ length texts)
+    × ((i : ℕ) (text : T) → get_elem? texts i ≡ some text
+      → (bytes : List ℕ) × (get_elem? lists i ≡ some bytes) × gives text bytes)
+
+abbrev pub total : List (List ℕ) → ℕ
+total [] = 0
+total (list ∷ lists) = length list + total lists
+
+-- There may be too many patterns for an automaton. This many always work.
+abbrev pub TooLarge : List (List ℕ) → Type 0
+TooLarge patterns = (2 ^ 22 < total patterns + 2) ⊎ (2 ^ 31 - 1 ≤ length patterns)
+
+abbrev pub FailsIfLarge : {T E : Type 0} (gives : T → List ℕ → Type 0) → List T → Result Searcher E → Type 0
+FailsIfLarge gives texts (Ok _) = ⊤
+FailsIfLarge gives texts (Err _) = (lists : List (List ℕ)) × AreBytes gives texts lists × TooLarge lists

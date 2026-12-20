@@ -1,0 +1,280 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the lanes of a vector say about a text.
+mod Lanes where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.aho_corasick.specs.Starting use Grows, Has
+from Rattle.aho_corasick.types use prefilter-Place
+from Rattle.core.specs.Lemmas.Lists use at_replicate
+from Rattle.core.specs.Lemmas.Numbers.Simd use earlier_are_unset, none_set, test_bit-bitmask
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_other, at_set_same, at_take, has_some, same_or_not
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from Rattle.core.specs.Numbers.Lanes use SwizzlesBlocks, block
+from Rattle.core.specs.Numbers.Simd use any, bitmask, leading_unset
+from native.Bits use
+    bit_and-two-pow-sub-one, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-div-two-pow,
+    test_bit-mod-two-pow, test_bit_def, zero-test_bit
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, get_or-drop, get_or-eq_default, get_or-take, length, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Elements of lists
+
+pub at_map : {A B : Type 0} (f : A → B) (list : List A) (i : ℕ) {x : A}
+    → get_elem? list i ≡ some x → get_elem? (map f list) i ≡ some (f x)
+at_map f [] i here = absurd (cc only here)
+at_map f (_ ∷ _) zero here = cc only here
+at_map f (_ ∷ rest) (suc i) here = at_map f rest i here
+
+pub at_zip : {A B C : Type 0} (f : A → B → C) (a : List A) (b : List B) (i : ℕ) {x : A} {y : B}
+    → get_elem? a i ≡ some x → get_elem? b i ≡ some y → get_elem? (zip_with f a b) i ≡ some (f x y)
+unfolding zip_with
+at_zip f [] _ i here _ = absurd (cc only here)
+at_zip f (_ ∷ _) [] i _ here = absurd (cc only here)
+at_zip f (_ ∷ _) (_ ∷ _) zero one two = cc only (one, two)
+at_zip f (_ ∷ a) (_ ∷ b) (suc i) one two = at_zip f a b i one two
+
+pub at_dropped : {A : Type 0} (list : List A) (n i : ℕ) → get_elem? (drop n list) i ≡ get_elem? list (n + i)
+at_dropped list zero i = ap (get_elem? list) omega
+at_dropped [] (suc n) i = refl
+at_dropped (x ∷ rest) (suc n) i =
+    let next : suc (n + i) ≡ suc n + i = omega in at_dropped rest n i ∙ ap (get_elem? (x ∷ rest)) next
+
+pub at_cut : {A : Type 0} (list : List A) (at count n : ℕ) {x : A}
+    → n < count → get_elem? list (at + n) ≡ some x → get_elem? (take count (drop at list)) n ≡ some x
+at_cut list at count n below here = at_take (drop at list) count n below ∙ at_dropped list at n ∙ here
+
+pub or_of : {A : Type 0} (list : List A) (i : ℕ) (otherwise : A) {x : A}
+    → get_elem? list i ≡ some x → get_or list i otherwise ≡ x
+or_of [] i _ here = absurd (cc only here)
+or_of (_ ∷ _) zero _ here = cc only here
+or_of (_ ∷ rest) (suc i) otherwise here = or_of rest i otherwise here
+
+-- ---- One place
+
+-- The entry of a table for this index, in the half that lane `n` is in.
+looked_up : (table indices result : List ℕ) (n index : ℕ)
+    → SwizzlesBlocks 16 2 table indices result → n < 32 → index < 16 → get_elem? indices n ≡ some index
+    → get_elem? result n ≡ some (get_or table (16 * (n / 16) + index) 0)
+looked_up table indices result n index swizzles below small here =
+    let i = n / 16 in
+    let r = n % 16 in
+    let whole : 16 * i + r ≡ n = omega in
+    let inner : r < 16 = omega in
+    let index_at : get_elem? (block 16 i indices) r ≡ some index =
+        at_cut indices (16 * i) 16 r inner (ap (get_elem? indices) whole ∙ here) in
+    let there : get_elem? (block 16 i result) r ≡ some (get_or (block 16 i table) index 0) =
+        ap (λ it. get_elem? it r) (swizzles i omega)
+        ∙ at_map (λ it. get_or (block 16 i table) it 0) (block 16 i indices) r index_at in
+    let entry : get_or (block 16 i table) index 0 ≡ get_or table (16 * i + index) 0 =
+        get_or-take 16 (drop (16 * i) table) index 0 small ∙ get_or-drop (16 * i) table index 0 in
+    ap (get_elem? result) (sym whole)
+    ∙ sym (at_dropped result (16 * i) r)
+    ∙ sym (at_take (drop (16 * i) result) 16 r inner)
+    ∙ there
+    ∙ ap some entry
+
+pub both_bits : (a b bit : ℕ) → test_bit a bit ≡ true → test_bit b bit ≡ true → test_bit (bit_and a b) bit ≡ true
+both_bits a b bit one two = test_bit-bit_and a b bit ∙ ap (λ it. it && test_bit b bit) one ∙ two
+
+-- What `Place::groups` does.
+pub groups_at : (place : prefilter-Place) (text under over low high result : List ℕ) (at n bit : ℕ)
+    → under ≡ zip_with bit_and (take 32 (drop at text)) (replicate 32 15)
+    → over ≡ zip_with (λ x y. x / 2 ^ (y % 8)) (take 32 (drop at text)) (replicate 32 4)
+    → SwizzlesBlocks 16 2 place.low under low
+    → SwizzlesBlocks 16 2 place.high over high
+    → result ≡ zip_with bit_and low high
+    → ((i x : ℕ) → get_elem? text i ≡ some x → x < 256)
+    → n < 32
+    → Has place text (at + n) bit
+    → (lane : ℕ) × (get_elem? result n ≡ some lane) × (test_bit lane bit ≡ true)
+groups_at place text under over low high result at n bit under_is over_is lows highs result_is bytes below
+    (byte, here, says) =
+    let chunk = take 32 (drop at text) in
+    let small : byte < 256 = bytes (at + n) byte here in
+    let byte_at : get_elem? chunk n ≡ some byte = at_cut text at 32 n below here in
+    let under_at : get_elem? under n ≡ some (byte % 16) =
+        ap (λ it. get_elem? it n) under_is
+        ∙ at_zip bit_and chunk (replicate 32 15) n byte_at (at_replicate 32 n 15 below)
+        ∙ ap some (bit_and-two-pow-sub-one 4 byte) in
+    let over_at : get_elem? over n ≡ some (byte / 16) =
+        ap (λ it. get_elem? it n) over_is
+        ∙ at_zip (λ x y. x / 2 ^ (y % 8)) chunk (replicate 32 4) n byte_at (at_replicate 32 n 4 below) in
+    let half = n / 16 in
+    let l = get_or place.low (16 * half + byte % 16) 0 in
+    let h = get_or place.high (16 * half + byte / 16) 0 in
+    let low_at : get_elem? low n ≡ some l = looked_up place.low under low n (byte % 16) lows below omega under_at in
+    let high_at : get_elem? high n ≡ some h = looked_up place.high over high n (byte / 16) highs below omega over_at in
+    let said = says half omega in
+    let first : 0 + 16 * half + byte % 16 ≡ 16 * half + byte % 16 = omega in
+    let second : 0 + 16 * half + byte / 16 ≡ 16 * half + byte / 16 = omega in
+    (bit_and l h, ap (λ it. get_elem? it n) result_is ∙ at_zip bit_and low high n low_at high_at,
+      both_bits l h bit
+        (subst (λ i. test_bit (get_or place.low i 0) bit ≡ true) first said.0)
+        (subst (λ i. test_bit (get_or place.high i 0) bit ≡ true) second said.1))
+
+-- ---- Marks
+
+-- A lane with a bit isn't 0.
+pub marked : (lanes : List ℕ) (marks : List Bool) (n lane bit : ℕ)
+    → marks ≡ map not (zip_with eqb lanes (replicate 32 0))
+    → n < 32 → get_elem? lanes n ≡ some lane → test_bit lane bit ≡ true → get_elem? marks n ≡ some true
+marked lanes marks n lane bit marks_are below here set =
+    let isnt : eqb lane 0 ≡ false = apart (eqb lane 0) refl in
+    ap (λ it. get_elem? it n) marks_are
+    ∙ at_map not (zip_with eqb lanes (replicate 32 0)) n
+      (at_zip eqb lanes (replicate 32 0) n here (at_replicate 32 n 0 below))
+    ∙ ap (λ it. some (not it)) isnt
+  where
+    apart : (is : Bool) → eqb lane 0 ≡ is → is ≡ false
+    apart false _ = refl
+    apart true same =
+        let zero_is : lane ≡ 0 = grind_qf only same in
+        absurd (cc only (set, ap (λ it. test_bit it bit) zero_is, zero-test_bit bit))
+
+pub either_marked : (a b lane other bit : ℕ) → (test_bit a bit ≡ true) ⊎ (test_bit b bit ≡ true)
+    → test_bit (bit_or a b) bit ≡ true
+either_marked a b _ _ bit (inl one) = grind_qf only (test_bit-bit_or a b bit, one)
+either_marked a b _ _ bit (inr two) = grind_qf only (test_bit-bit_or a b bit, two)
+
+pub same_marked : (chunk : List ℕ) (marks : List Bool) (n byte : ℕ)
+    → marks ≡ zip_with eqb chunk (replicate 32 byte)
+    → n < 32 → get_elem? chunk n ≡ some byte → get_elem? marks n ≡ some true
+same_marked chunk marks n byte marks_are below here =
+    let same : eqb byte byte ≡ true = grind_qf in
+    ap (λ it. get_elem? it n) marks_are ∙ at_zip eqb chunk (replicate 32 byte) n here (at_replicate 32 n byte below)
+    ∙ ap some same
+
+-- ---- The first mark
+
+pub no_mark : (marks : List Bool) (i : ℕ) → cond (any marks) (some (leading_unset marks)) none ≡ none
+    → get_elem? marks i ≡ some true → ⊥
+no_mark marks i none_is here = go (any marks) refl none_is
+  where
+    go : (is : Bool) → any marks ≡ is → cond is (some (leading_unset marks)) none ≡ none → ⊥
+    go true _ clash = cc only clash
+    go false no_one _ = cc only (none_set marks i no_one, or_of marks i false here)
+
+pub before_first : (marks : List Bool) (first i : ℕ)
+    → cond (any marks) (some (leading_unset marks)) none ≡ some first → i < first
+    → get_elem? marks i ≡ some true → ⊥
+before_first marks first i first_is before here = go (any marks) refl first_is
+  where
+    go : (is : Bool) → any marks ≡ is → cond is (some (leading_unset marks)) none ≡ some first → ⊥
+    go false _ clash = cc only clash
+    go true _ same =
+        let place : leading_unset marks ≡ first = cc only same in
+        cc only (earlier_are_unset marks i (omega only (place, before)), or_of marks i false here)
+
+-- The same from a mask's bits, of which the first `skipped` are left out.
+pub bit_marked : (marks : List Bool) (bits skipped i : ℕ) → bits ≡ bitmask marks / 2 ^ skipped
+    → get_elem? marks (skipped + i) ≡ some true → test_bit bits i ≡ true
+bit_marked marks bits skipped i bits_are here =
+    ap (λ it. test_bit it i) bits_are
+    ∙ test_bit-div-two-pow skipped (bitmask marks) i
+    ∙ test_bit-bitmask marks (skipped + i)
+    ∙ or_of marks (skipped + i) false here
+
+pub no_bit : (marks : List Bool) (bits skipped i : ℕ) → bits ≡ bitmask marks / 2 ^ skipped → bits ≡ 0
+    → get_elem? marks (skipped + i) ≡ some true → ⊥
+no_bit marks bits skipped i bits_are none_is here =
+    cc only (bit_marked marks bits skipped i bits_are here, ap (λ it. test_bit it i) none_is, zero-test_bit i)
+
+pub before_lowest : (marks : List Bool) (bits skipped lowest i : ℕ) → bits ≡ bitmask marks / 2 ^ skipped
+    → TrailingZeros 64 bits lowest → i < lowest → get_elem? marks (skipped + i) ≡ some true → ⊥
+before_lowest marks bits skipped lowest i bits_are lowest_is before here =
+    let here_too = bit_marked marks bits skipped i bits_are here in
+    let cut : test_bit (bits % 2 ^ lowest) i ≡ false =
+        ap (λ it. test_bit it i) lowest_is.zeros ∙ zero-test_bit i in
+    grind_qf only (here_too, cut, test_bit-mod-two-pow lowest bits i, before)
+
+pub lowest_inside : (marks : List Bool) (bits skipped lowest : ℕ) → bits ≡ bitmask marks / 2 ^ skipped
+    → TrailingZeros 64 bits lowest → 0 < bits → skipped + lowest < length marks
+lowest_inside marks bits skipped lowest bits_are lowest_is some_are =
+    let one = (lowest_is.below_one some_are).1 in
+    let set : test_bit bits lowest ≡ true = test_bit_def bits lowest ∙ ap (λ it. eqb it 1) one in
+    let there : get_or marks (skipped + lowest) false ≡ true =
+        sym (test_bit-bitmask marks (skipped + lowest))
+        ∙ sym (test_bit-div-two-pow skipped (bitmask marks) lowest)
+        ∙ ap (λ it. test_bit it lowest) (sym bits_are)
+        ∙ set in
+    let order : (skipped + lowest < length marks) ⊎ (length marks ≤ skipped + lowest) = omega only in
+    elim order [
+      | inl less ↦ less
+      | inr more ↦ absurd (cc only (there, get_or-eq_default marks false more))
+    ]
+
+-- ---- Writing the tables
+
+pub grows_on : (one two three : List ℕ) → Grows one two → Grows two three → Grows one three
+grows_on one two three first second i bit set = second i bit (first i bit set)
+
+mod _ (list : List ℕ) (at old bits : ℕ) (here : get_elem? list at ≡ some old) where
+  pub or_grows : Grows list (set list at (bit_or old bits))
+  or_grows i bit set_before = elim (same_or_not i at) [
+    | inl same ↦
+      let value : get_or (set list at (bit_or old bits)) i 0 ≡ bit_or old bits =
+          ap (λ k. get_or (set list at (bit_or old bits)) k 0) same
+          ∙ or_of (set list at (bit_or old bits)) at 0
+              (at_set_same list at (bit_or old bits) (at_bound list at here)) in
+      let before : test_bit old bit ≡ true =
+          ap (λ it. test_bit it bit) (sym (ap (λ k. get_or list k 0) same ∙ or_of list at 0 here)) ∙ set_before in
+      ap (λ it. test_bit it bit) value ∙ either_marked old bits 0 0 bit (inl before)
+    | inr other ↦ ap (λ it. test_bit it bit) (elsewhere i other) ∙ set_before
+  ]
+    where
+      elsewhere : (k : ℕ) → (k ≡ at → ⊥) → get_or (set list at (bit_or old bits)) k 0 ≡ get_or list k 0
+      elsewhere k other =
+          let order : (k < length list) ⊎ (length list ≤ k) = omega only in
+          elim order [
+            | inl less ↦
+              let found = has_some list k less in
+              or_of (set list at (bit_or old bits)) k 0 (at_set_other list at k (bit_or old bits) other ∙ found.1)
+              ∙ sym (or_of list k 0 found.1)
+            | inr more ↦ grind only (get_or-eq_default list 0 more,
+                get_or-eq_default (set list at (bit_or old bits)) 0 {n = k}, native.List.length-set, more)
+          ]
+
+  pub or_sets : (bit : ℕ) → test_bit bits bit ≡ true
+      → test_bit (get_or (set list at (bit_or old bits)) at 0) bit ≡ true
+  or_sets bit set_there =
+      ap (λ it. test_bit it bit)
+        (or_of (set list at (bit_or old bits)) at 0 (at_set_same list at (bit_or old bits) (at_bound list at here)))
+      ∙ either_marked old bits 0 0 bit (inr set_there)
+
+-- What `mark` does with one table.
+pub two_marks : (list new : List ℕ) (at byte place first second bits bit : ℕ)
+    → place ≡ byte
+    → get_elem? list (at + place) ≡ some first
+    → get_elem? (set list (at + place) (bit_or first bits)) (at + 16 + place) ≡ some second
+    → new ≡ set (set list (at + place) (bit_or first bits)) (at + 16 + place) (bit_or second bits)
+    → Grows list new
+      × (test_bit bits bit ≡ true → (half : ℕ) → half < 2 → test_bit (get_or new (at + 16 * half + byte) 0) bit ≡ true)
+two_marks list new at byte place first second bits bit place_is first_at second_at new_is =
+    let once = set list (at + place) (bit_or first bits) in
+    let twice = set once (at + 16 + place) (bit_or second bits) in
+    let later : Grows once twice = or_grows once (at + 16 + place) second bits second_at in
+    let set_first = or_sets list (at + place) first bits first_at bit in
+    let set_second = or_sets once (at + 16 + place) second bits second_at bit in
+    (subst (Grows list) (sym new_is)
+        (grows_on list once twice (or_grows list (at + place) first bits first_at) later),
+      λ set_there half below.
+        let cases : (half ≡ 0) ⊎ (half ≡ 1) = omega only below in
+        elim cases [
+          | inl front ↦
+            let same : at + 16 * half + byte ≡ at + place = omega only (front, place_is) in
+            ap (λ it. test_bit (get_or it (at + 16 * half + byte) 0) bit) new_is
+            ∙ ap (λ k. test_bit (get_or twice k 0) bit) same
+            ∙ later (at + place) bit (set_first set_there)
+          | inr back ↦
+            let same : at + 16 * half + byte ≡ at + 16 + place = omega only (back, place_is) in
+            ap (λ it. test_bit (get_or it (at + 16 * half + byte) 0) bit) new_is
+            ∙ ap (λ k. test_bit (get_or twice k 0) bit) same
+            ∙ set_second set_there
+        ])

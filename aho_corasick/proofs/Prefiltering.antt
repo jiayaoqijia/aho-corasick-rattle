@@ -1,0 +1,424 @@
+-- Copyright 2026 The aho-corasick-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions of `prefilter.rt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Prefiltering {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.aho_corasick.crate.needs {𝓁} as needs
+from Rattle.aho_corasick.crate.proofs.Filing use
+    all_filed_on, filled, in_eight, in_one, in_sixteen, one_filed, one_place, open_on, opened, says_on
+from Rattle.aho_corasick.crate.proofs.Lanes use
+    at_cut, at_zip, before_first, before_lowest, both_bits, either_marked, groups_at, grows_on, lowest_inside, marked,
+    no_bit, no_mark, same_marked, two_marks
+from Rattle.aho_corasick.crate.proofs.Rows use seen
+from Rattle.aho_corasick.crate.proofs.Symbols use AreSmall
+from Rattle.aho_corasick.specs use fold
+from Rattle.aho_corasick.specs.Starting use AreFiled, Filed, Grows, Has, Says, bools
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from native.Bits use bit_and-two-pow-sub-one, test_bit, test_bit-mod-two-pow, test_bit-two-pow
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, replicate, set, take
+from native.Nat use one-mul
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, map, zip_with
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- 32 places at once
+
+zipped : {A B C : Type 0} (f : A → B → C) {result : List C} {a a' : List A} {b b' : List B}
+    → result ≡ zip_with f a b → a ≡ a' → b ≡ b' → result ≡ zip_with f a' b'
+zipped f is one two = rw (one, two) at is
+
+not_zero : {marks : List Bool} {lanes zeros : List ℕ}
+    → marks ≡ map not (zip_with eqb lanes zeros) → zeros ≡ replicate 32 0
+    → marks ≡ map not (zip_with eqb lanes (replicate 32 0))
+not_zero is zeros_are = rw zeros_are at is
+
+pub prefilter-impl-Place-groups-returns : needs.prefilter-impl-Place-groups-returns-goal
+prefilter-impl-Place-groups-returns known n bit below has =
+    groups_at known.args.self known.args.bytes.now known.bitand.result known.shr.result
+      known.swizzle_dyn_within-low.result known.swizzle_dyn_within-high.result known.bitand-2.result known.args.at n bit
+      (zipped bit_and known.bitand.ensures.value known.load-chunk.ensures.value known.splat.ensures.value)
+      (zipped (λ x y. x / 2 ^ (y % 8)) known.shr.ensures.value known.load-chunk.ensures.value
+        known.splat-2.ensures.value)
+      known.swizzle_dyn_within-low.ensures.value known.swizzle_dyn_within-high.ensures.value
+      known.bitand-2.ensures.value known.ranges.bytes-items below has
+
+pub prefilter-impl-Tells-for-One-marks-returns : needs.prefilter-impl-Tells-for-One-marks-returns-goal
+prefilter-impl-Tells-for-One-marks-returns known n below (first, fourth) =
+    let text = known.args.bytes.now in
+    let at = known.args.at in
+    let place : at + n + 3 ≡ at + 3 + n = omega in
+    let one =
+        same_marked (take 32 (drop at text)) (bools known.simd_eq.result) n known.args.self.first
+          (zipped eqb known.simd_eq.ensures.value known.load.ensures.value known.splat.ensures.value) below
+          (at_cut text at 32 n below first) in
+    let two =
+        same_marked (take 32 (drop (at + 3) text)) (bools known.simd_eq-2.result) n known.args.self.fourth
+          (zipped eqb known.simd_eq-2.ensures.value known.load-2.ensures.value known.splat-2.ensures.value) below
+          (at_cut text (at + 3) 32 n below (ap (get_elem? text) (sym place) ∙ fourth)) in
+    ap (λ it. get_elem? it n) known.bitand.ensures.value
+    ∙ at_zip (λ x y. x && y) (bools known.simd_eq.result) (bools known.simd_eq-2.result) n one two
+
+pub prefilter-impl-Eight-lanes-returns : needs.prefilter-impl-Eight-lanes-returns-goal
+prefilter-impl-Eight-lanes-returns known n bit below (a, b, c, d) =
+    let text = known.args.bytes.now in
+    let at = known.args.at in
+    let self = known.args.self in
+    let (one, one_at, one_set) = known.groups.ensures.value n bit below a in
+    let (two, two_at, two_set) =
+        known.groups-2.ensures.value n bit below (subst (λ k. Has self.b text k bit) omega b) in
+    let (three, three_at, three_set) =
+        known.groups-3.ensures.value n bit below (subst (λ k. Has self.c text k bit) omega c) in
+    let (four, four_at, four_set) =
+        known.groups-4.ensures.value n bit below (subst (λ k. Has self.d text k bit) omega d) in
+    let first = bit_and one two in
+    let second = bit_and first three in
+    let first_at =
+        ap (λ it. get_elem? it n) known.bitand-one.ensures.value
+        ∙ at_zip bit_and known.groups.result known.groups-2.result n one_at two_at in
+    let second_at =
+        ap (λ it. get_elem? it n) known.bitand.ensures.value
+        ∙ at_zip bit_and known.bitand-one.result known.groups-3.result n first_at three_at in
+    (bit_and second four,
+      ap (λ it. get_elem? it n) known.bitand-2.ensures.value
+      ∙ at_zip bit_and known.bitand.result known.groups-4.result n second_at four_at,
+      both_bits second four bit (both_bits first three bit (both_bits one two bit one_set two_set) three_set) four_set)
+
+pub prefilter-impl-Tells-for-Eight-marks-returns : needs.prefilter-impl-Tells-for-Eight-marks-returns-goal
+prefilter-impl-Tells-for-Eight-marks-returns known n below (bit, has) =
+    let (lane, lane_at, set_there) = known.lanes.ensures.value n bit below has in
+    marked known.lanes.result (bools known.simd_ne.result) n lane bit
+      (not_zero known.simd_ne.ensures.value known.splat.ensures.value) below lane_at set_there
+
+pub prefilter-impl-Tells-for-Sixteen-marks-returns : needs.prefilter-impl-Tells-for-Sixteen-marks-returns-goal
+prefilter-impl-Tells-for-Sixteen-marks-returns known n below may =
+    let found_at : (one : _) (two : _) (bit : ℕ) → get_elem? known.lanes.result n ≡ some one
+        → get_elem? known.lanes-2.result n ≡ some two → (test_bit one bit ≡ true) ⊎ (test_bit two bit ≡ true)
+        → get_elem? (bools known.simd_ne.result) n ≡ some true =
+        λ one two bit one_at two_at some_set.
+          marked known.bitor.result (bools known.simd_ne.result) n (bit_or one two) bit
+            (not_zero known.simd_ne.ensures.value known.splat.ensures.value) below
+            (ap (λ it. get_elem? it n) known.bitor.ensures.value
+              ∙ at_zip bit_or known.lanes.result known.lanes-2.result n one_at two_at)
+            (either_marked one two 0 0 bit some_set) in
+    elim may [
+      | inl (bit, has) ↦
+        let (one, one_at, one_set) = known.lanes.ensures.value n bit below has in
+        let (two, two_at) = has_some known.lanes-2.result n (omega only (known.lanes-2.range-length, below)) in
+        found_at one two bit one_at two_at (inl one_set)
+      | inr (bit, has) ↦
+        let (two, two_at, two_set) = known.lanes-2.ensures.value n bit below has in
+        let (one, one_at) = has_some known.lanes.result n (omega only (known.lanes.range-length, below)) in
+        found_at one two bit one_at two_at (inr two_set)
+    ]
+
+-- ---- The loop
+
+pub prefilter-look-returns-in-Some-clause-skips : needs.prefilter-look-returns-in-Some-clause-skips-goal
+prefilter-look-returns-in-Some-clause-skips generics known place from to =
+    let at = known.look.at in
+    let first = known.in-Some.field-0 in
+    let inside : at + 35 ≤ known.args.end = omega only (known.look-test.is) in
+    let below : first < 32 = known.first_set.ensures.fits first known.in-Some.is in
+    let before : (place < at) ⊎ (at ≤ place) = omega only in
+    elim before [
+      | inl old ↦ known.look.invariant.2 place from old
+      | inr new ↦
+        let n = place - at in
+        let is : place ≡ at + n = omega only (new) in
+        (omega only (to, below, inside), λ may.
+          before_first (bools known.marks.result) first n (sym known.first_set.ensures.first ∙ known.in-Some.is)
+            (omega only (to, is))
+            (known.marks.ensures.value n (omega only (to, is, below))
+              (subst (generics.T-Tells.may known.args.tables known.args.haystack.now) is may)))
+    ]
+
+pub prefilter-look-look-preserved : needs.prefilter-look-look-preserved-goal
+prefilter-look-look-preserved generics known =
+    let at = known.look.at in
+    let inside : at + 35 ≤ known.args.end = omega only (known.look-test.is) in
+    (omega only (known.look.invariant.0, known.at.is), omega only (inside, known.at.is), λ place from to.
+      let before : (place < at) ⊎ (at ≤ place) = omega only in
+      elim before [
+        | inl old ↦ known.look.invariant.2 place from old
+        | inr new ↦
+          let n = place - at in
+          let is : place ≡ at + n = omega only (new) in
+          (omega only (to, known.at.is, inside), λ may.
+            no_mark (bools known.marks.result) n (sym known.first_set.ensures.first ∙ known.in-None.is)
+              (known.marks.ensures.value n (omega only (to, is, known.at.is))
+                (subst (generics.T-Tells.may known.args.tables known.args.haystack.now) is may)))
+      ])
+
+-- The last step looks at 32 places from `back` on, and leaves out those before `at`.
+last_step : (end at back skipped place n : ℕ) → back ≡ end - 35 → 35 ≤ end → end - at < 35 → 3 < end - at
+    → at ≤ place → place < end - 3 → n ≡ place - at → skipped ≡ at - back
+    → (place ≡ back + (skipped + n)) × (skipped + n < 32)
+last_step end at back skipped place n one two three four five six seven eight = (omega, omega)
+
+pub prefilter-look-returns-then-marks-eq0-clause-skips : needs.prefilter-look-returns-then-marks-eq0-clause-skips-goal
+prefilter-look-returns-then-marks-eq0-clause-skips generics known place from to =
+    let at = known.look.at in
+    let back = known.back.result in
+    let before : (place < at) ⊎ (at ≤ place) = omega only in
+    elim before [
+      | inl old ↦ known.look.invariant.2 place from old
+      | inr new ↦
+        let n = place - at in
+        let (is, below) =
+            last_step known.args.end at back (at - back) place n known.back.is known.requires.0 known.look-test.is
+              known.if-end-le3.is new to refl refl in
+        (omega only (to), λ may.
+          no_bit (bools known.marks-2.result) known.marks.result (at - back) n
+            (known.marks.is ∙ ap (λ it. it / 2 ^ (at - back)) known.to_bitmask.ensures.bits) known.if-marks-eq0.is
+            (known.marks-2.ensures.value (at - back + n) below
+              (subst (generics.T-Tells.may known.args.tables known.args.haystack.now) is may)))
+    ]
+
+pub prefilter-look-returns : needs.prefilter-look-returns-goal
+prefilter-look-returns generics known =
+    let at = known.look.at in
+    let back = known.back.result in
+    let lowest = known.trailing_zeros.result in
+    let inside =
+        lowest_inside (bools known.marks-2.result) known.marks.result (at - back) lowest
+          (known.marks.is ∙ ap (λ it. it / 2 ^ (at - back)) known.to_bitmask.ensures.bits)
+          known.trailing_zeros.ensures.value (omega only (known.if-marks-eq0.is)) in
+    (omega only (known.look.invariant.0),
+      omega only
+        (inside, known.to_bitmask.ensures.count.0, known.back.is, known.requires.0, known.look-test.is,
+            known.if-end-le3.is))
+
+pub prefilter-look-returns-clause-skips : needs.prefilter-look-returns-clause-skips-goal
+prefilter-look-returns-clause-skips generics known place from to =
+    let at = known.look.at in
+    let back = known.back.result in
+    let lowest = known.trailing_zeros.result in
+    let bits_are = known.marks.is ∙ ap (λ it. it / 2 ^ (at - back)) known.to_bitmask.ensures.bits in
+    let inside =
+        lowest_inside (bools known.marks-2.result) known.marks.result (at - back) lowest bits_are
+          known.trailing_zeros.ensures.value (omega only (known.if-marks-eq0.is)) in
+    let before : (place < at) ⊎ (at ≤ place) = omega only in
+    elim before [
+      | inl old ↦ known.look.invariant.2 place from old
+      | inr new ↦
+        let n = place - at in
+        let near : place < known.args.end - 3 =
+            omega only
+              (to, inside, known.to_bitmask.ensures.count.0, known.back.is, known.requires.0, known.look-test.is,
+                known.if-end-le3.is) in
+        let (is, below) =
+            last_step known.args.end at back (at - back) place n known.back.is known.requires.0 known.look-test.is
+              known.if-end-le3.is new near refl refl in
+        (omega only (near), λ may.
+          before_lowest (bools known.marks-2.result) known.marks.result (at - back) lowest n bits_are
+            known.trailing_zeros.ensures.value (omega only (to, new))
+            (known.marks-2.ensures.value (at - back + n) below
+              (subst (generics.T-Tells.may known.args.tables known.args.haystack.now) is may)))
+    ]
+
+pub prefilter-look_sixteen-returns-clause-skips : needs.prefilter-look_sixteen-returns-clause-skips-goal
+prefilter-look_sixteen-returns-clause-skips known place from to =
+    let (near, isnt) = known.look.ensures.skips place from to in
+    (near,
+      (record { first = known.of.result; second = known.of-2.result }, known.of.ensures.value,
+        known.of-2.ensures.value, isnt))
+
+-- ---- Writing the tables
+
+pub prefilter-mark-returns : needs.prefilter-mark-returns-goal
+prefilter-mark-returns known =
+    let low =
+          two_marks known.args.low.old known.args.low.new known.args.at (known.args.byte % 16)
+            (bit_and known.args.byte 15)
+            known.element-low.value known.element-low-2.value known.args.bits 0
+                (bit_and-two-pow-sub-one 4 known.args.byte)
+            known.element-low.is known.element-low-2.is known.end-low in
+    let high =
+          two_marks known.args.high.old known.args.high.new known.args.at (known.args.byte / 16)
+            (known.args.byte / 2 ^ 4)
+            known.element-high.value known.element-high-2.value known.args.bits 0 refl
+            known.element-high.is known.element-high-2.is known.end-high in
+    (low.0, high.0)
+
+pub prefilter-mark-returns-clause-says : needs.prefilter-mark-returns-clause-says-goal
+prefilter-mark-returns-clause-says known bit there half below =
+    let low =
+          two_marks known.args.low.old known.args.low.new known.args.at (known.args.byte % 16)
+            (bit_and known.args.byte 15)
+            known.element-low.value known.element-low-2.value known.args.bits bit
+                (bit_and-two-pow-sub-one 4 known.args.byte)
+            known.element-low.is known.element-low-2.is known.end-low in
+    let high =
+          two_marks known.args.high.old known.args.high.new known.args.at (known.args.byte / 16)
+            (known.args.byte / 2 ^ 4)
+            known.element-high.value known.element-high-2.value known.args.bits bit refl
+            known.element-high.is known.element-high-2.is known.end-high in
+    (low.1 there half below, high.1 there half below)
+
+-- ---- `Starts::new`
+
+bit_of : (group bits : ℕ) → bits ≡ 1 * 2 ^ bit_and group 7 % 2 ^ 8 → test_bit bits (group % 8) ≡ true
+bit_of group bits bits_are =
+    let k = group % 8 in
+    let small : k < 8 = omega only in
+    let same : eqb k k ≡ true = grind_qf in
+    let below : ltb k 8 ≡ true = grind only small in
+    ap (λ it. test_bit it k) (bits_are ∙ ap (λ it. 1 * 2 ^ it % 2 ^ 8) (bit_and-two-pow-sub-one 3 group))
+    ∙ test_bit-mod-two-pow 8 (1 * 2 ^ k) k
+    ∙ ap (λ it. ltb k 8 && test_bit it k) (one-mul (2 ^ k))
+    ∙ ap (λ it. it && test_bit (2 ^ k) k) below
+    ∙ test_bit-two-pow k k ∙ same
+
+pub prefilter-impl-Starts-new-others-preserved : needs.prefilter-impl-Starts-new-others-preserved-goal
+prefilter-impl-Starts-new-others-preserved known =
+    let before = known.others.invariant.1 in
+    let i = known.others.i in
+    let from = 32 * known.shortest.count in
+    let low =
+        filled known.others.low (set (set known.others.low i 255) (i + 128) 255) from i known.ranges-others.low-length
+            known.others-test.is
+          (λ k one two. ((before k one two).0, (before k one two).1)) refl in
+    let high =
+        filled known.others.high (set (set known.others.high i 255) (i + 128) 255) from i
+            known.ranges-others.high-length known.others-test.is
+          (λ k one two. ((before k one two).2, (before k one two).3)) refl in
+    (omega only (known.others-test.is, known.i-2.is), λ k after below.
+      let less : k < suc i = omega only (below, known.i-2.is) in
+      ((low k after less).0, (low k after less).1, (high k after less).0, (high k after less).1))
+
+pub prefilter-impl-Starts-new-patterns-init : needs.prefilter-impl-Starts-new-patterns-init-goal
+prefilter-impl-Starts-new-patterns-init known =
+    let before = known.others.invariant.1 in
+    (omega,
+      opened known.others.low known.others.high known.shortest.count known.others.i known.others-test.is
+        (λ k one two. ((before k one two).0, (before k one two).1))
+        (λ k one two. ((before k one two).2, (before k one two).3)),
+      λ p pattern less. absurd (omega only less))
+
+pub prefilter-impl-Starts-new-places-preserved : needs.prefilter-impl-Starts-new-places-preserved-goal
+prefilter-impl-Starts-new-places-preserved known =
+    let (inside, is_open, others, filed) = known.places.invariant in
+    let group = known.if-is_wide.group in
+    let bit = group % 8 in
+    let there = bit_of group known.bits.result known.bits.is in
+    let place = known.table.result + 32 * known.places.j in
+    let f = known.fold-byte.result in
+    let low = known.after-if-ignores_case.low in
+    let high = known.after-if-ignores_case.high in
+    let before_low = known.places.low in
+    let before_high = known.places.high in
+    let one_low = known.borrow-mark.new in
+    let one_high = known.borrow-mark-2.new in
+    let says = known.mark.ensures.says bit there in
+    let written : Grows before_low low × Grows before_high high × Says low high place f bit
+        × ((known.args.ignores_case ≡ true) → 97 ≤ f → f ≤ 122 → Says low high place (f - 32) bit) =
+        elim known.after-if-ignores_case.branch [
+          | inl way ↦
+            let l = sym way.low-is in
+            let h = sym way.high-is in
+            let lows = subst (Grows one_low) l way.mark-then-byte-le122.ensures.value.0 in
+            let highs = subst (Grows one_high) h way.mark-then-byte-le122.ensures.value.1 in
+            (grows_on before_low one_low low known.mark.ensures.value.0 lows,
+              grows_on before_high one_high high known.mark.ensures.value.1 highs,
+              says_on one_low one_high low high place f bit lows highs says,
+              λ _ _ _.
+                subst (λ it. Says it high place (f - 32) bit) l
+                  (subst (λ it. Says way.borrow-mark-then-byte-le122.new it place (f - 32) bit) h
+                    (way.mark-then-byte-le122.ensures.says bit there)))
+          | inr way ↦
+            let l = sym way.low-is in
+            let h = sym way.high-is in
+            (subst (Grows before_low) l known.mark.ensures.value.0, subst (Grows before_high) h
+                known.mark.ensures.value.1,
+              subst (λ it. Says it high place f bit) l (subst (λ it. Says one_low it place f bit) h says),
+              λ ignores from to.
+                absurd
+                  (elim way.not-then-ignores_case.branch [
+                    | inl not ↦ cc only (not.if-ignores_case.is, ignores)
+                    | inr (inl not) ↦ omega only (not.if-byte.is, from)
+                    | inr (inr not) ↦ omega only (not.if-byte-le122.is, to)
+                  ]))
+        ] in
+    let (lows, highs, exact, capital) = written in
+    (omega only (known.places-test.is, known.j.is),
+      open_on before_low before_high low high known.shortest.count lows highs is_open,
+      all_filed_on (fold known.args.ignores_case) known.args.patterns.now before_low before_high low high
+        known.is_wide.result known.patterns.p lows highs others,
+      subst (Filed (fold known.args.ignores_case) known.deref-pattern.result.now low high known.table.result bit)
+        (omega only (known.j.is))
+        (one_place known.args.ignores_case known.deref-pattern.result.now before_low before_high low high
+          known.table.result bit known.places.j known.element-pattern.value f lows highs filed known.element-pattern.is
+          known.fold-byte.ensures.value exact capital))
+
+pub prefilter-impl-Starts-new-patterns-preserved : needs.prefilter-impl-Starts-new-patterns-preserved-goal
+prefilter-impl-Starts-new-patterns-preserved known =
+    let (inside, is_open, others, filed) = known.places.invariant in
+    let group = known.if-is_wide.group in
+    let is_wide = known.is_wide.result in
+    let pattern = known.deref-pattern.result.now in
+    let f = fold known.args.ignores_case in
+    let small : (group < 16) × (is_wide ≡ false → group < 8) =
+        elim known.if-is_wide.branch [
+          | inl way ↦
+            let is = bit_and-two-pow-sub-one 4 way.fold.result in
+            (omega only (way.group-is, way.group.is, is), λ narrow. absurd (cc only (narrow, way.if-is_wide.is)))
+          | inr way ↦
+            let is = bit_and-two-pow-sub-one 3 known.patterns.p in
+            (omega only (way.group-is, way.group.is, is), λ _. omega only (way.group-is, way.group.is, is))
+        ] in
+    let here : get_elem? known.args.patterns.now known.patterns.p ≡ some pattern =
+        seen known.patterns.p known.deref-2.ensures.value known.element-value.is
+        ∙ ap some (sym known.deref-pattern.ensures.value) in
+    let table_is : known.table.result ≡ 128 * (group / 8) =
+        grind only (known.table.is, known.wide_words, small.0) in
+    let all : known.places.j ≡ known.shortest.count = omega only (inside, known.places-test.is) in
+    (omega only (known.p.is, known.patterns-test.is, known.len-len.ensures.value), is_open,
+      subst (AreFiled f known.args.patterns.now known.places.low known.places.high is_wide) (omega only (known.p.is))
+        (one_filed f known.args.patterns.now pattern known.places.low known.places.high is_wide group known.table.result
+          known.shortest.count known.patterns.p small.0 small.1 table_is is_open others
+          (subst (Filed f pattern known.places.low known.places.high known.table.result (group % 8)) all filed) here))
+
+pub prefilter-impl-Starts-skip-returns-clause-skips : needs.prefilter-impl-Starts-skip-returns-clause-skips-goal
+prefilter-impl-Starts-skip-returns-clause-skips known place from to (p, w, here, ends, same) =
+    let self = known.fields_of-self in
+    let text = known.args.haystack.now in
+    let end = known.args.end in
+    let case = known.args.self.now.0 in
+    let case_is : case ≡ self.ignores_case = ap (λ it. it.0) known.fields_of-self.is in
+    let all_is : known.args.self.now.1 ≡ self.patterns.1 = ap (λ it. it.1) known.fields_of-self.is in
+    let (filed, only_is) = known.invariant_of-self.tells in
+    let small : AreSmall text = known.ranges.haystack-items in
+    let here_is : get_elem? self.patterns.1 p ≡ some w = ap (λ it. get_elem? it p) (sym all_is) ∙ here in
+    let same_is : map (fold self.ignores_case) (take (length w) (drop place text)) ≡ map (fold self.ignores_case) w =
+        subst (λ it. map (fold it) (take (length w) (drop place text)) ≡ map (fold it) w) case_is same in
+    let files = filed p w (at_bound self.patterns.1 p here_is) here_is in
+    elim known.after-match-one.branch [
+      | inl way ↦
+        let (near, isnt) = way.look_one-to.ensures.skips place from (omega only (to, way.to-is)) in
+        isnt
+          (in_one self.ignores_case self.patterns.1 text end place p w here_is ends known.requires.1 same_is small near
+            way.in-Some.field-0 (only_is way.in-Some.field-0 way.in-Some.is))
+      | inr other ↦
+        elim other.if-is_wide.branch [
+          | inl way ↦
+            let (near, (tables, one, two, isnt)) =
+                way.look_sixteen-to.ensures.skips place from (omega only (to, other.to-is, way.to-is)) in
+            isnt
+              (in_sixteen self.ignores_case self.patterns.1 text end place p w here_is ends known.requires.1 same_is
+                  small
+                near self.low self.high self.is_wide files tables one two)
+          | inr way ↦
+            let (near, (tables, cut, isnt)) =
+                way.look_eight-to.ensures.skips place from (omega only (to, other.to-is, way.to-is)) in
+            isnt
+              (in_eight self.ignores_case self.patterns.1 text end place p w here_is ends known.requires.1 same_is small
+                  near
+                self.low self.high self.is_wide files way.if-is_wide.is tables cut)
+        ]
+    ]
